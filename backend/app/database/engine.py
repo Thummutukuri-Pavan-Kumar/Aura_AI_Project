@@ -17,6 +17,3 @@ def create_database_engine() -> Engine:
         max_overflow=10,
         pool_recycle=1800,
     )
-
-
-engine = create_database_engine()

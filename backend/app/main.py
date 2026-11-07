@@ -14,60 +14,74 @@ from app.core.exceptions import (
     operational_error_handler,
 )
 from app.core.logging import configure_logging
+from app.database.session import dispose_database, initialize_database
 
 configure_logging(settings.log_level)
 
 logger = logging.getLogger(__name__)
 
 
-@asynccontextmanager
-async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-    """Manage application lifecycle."""
+def create_app(*, initialize_db: bool = True) -> FastAPI:
+    """Create and configure the AURA AI FastAPI application."""
 
-    logger.info("Starting %s", settings.app_name)
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        """Manage application lifecycle."""
 
-    yield
+        logger.info("Starting %s", settings.app_name)
 
-    logger.info("Shutting down %s", settings.app_name)
+        if initialize_db:
+            initialize_database()
+
+        try:
+            yield
+        finally:
+            if initialize_db:
+                dispose_database()
+
+            logger.info("Shutting down %s", settings.app_name)
+
+    application = FastAPI(
+        title=settings.app_name,
+        version=settings.app_version,
+        description="Secure Autonomous Intelligence Platform",
+        debug=settings.debug,
+        lifespan=lifespan,
+    )
+
+    application.add_exception_handler(
+        IntegrityError,
+        integrity_error_handler,
+    )
+    application.add_exception_handler(
+        OperationalError,
+        operational_error_handler,
+    )
+    application.add_exception_handler(
+        SQLAlchemyError,
+        database_error_handler,
+    )
+
+    application.include_router(
+        health_router,
+        prefix=settings.api_v1_prefix,
+    )
+    application.include_router(
+        database_health_router,
+        prefix=settings.api_v1_prefix,
+    )
+
+    @application.get("/", tags=["Root"])
+    async def root() -> dict[str, str]:
+        """Return basic application information."""
+
+        return {
+            "application": settings.app_name,
+            "message": "AURA AI API is running.",
+            "docs": "/docs",
+        }
+
+    return application
 
 
-app = FastAPI(
-    title=settings.app_name,
-    version=settings.app_version,
-    description="Secure Autonomous Intelligence Platform",
-    debug=settings.debug,
-    lifespan=lifespan,
-)
-app.add_exception_handler(
-    IntegrityError,
-    integrity_error_handler,
-)
-
-app.add_exception_handler(
-    OperationalError,
-    operational_error_handler,
-)
-
-app.add_exception_handler(
-    SQLAlchemyError,
-    database_error_handler,
-)
-app.include_router(
-    health_router,
-    prefix=settings.api_v1_prefix,
-)
-app.include_router(
-    database_health_router,
-    prefix=settings.api_v1_prefix,
-)
-
-
-@app.get("/", tags=["Root"])
-async def root() -> dict[str, str]:
-    """Return basic application information."""
-
-    return {
-        "application": settings.app_name,
-        "message": "AURA AI API is running.",
-        "docs": "/docs",
-    }
+app = create_app()

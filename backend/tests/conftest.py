@@ -1,12 +1,15 @@
 from collections.abc import Generator
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
 from app.database import models  # noqa: F401
+from app.database.session import get_db
+from app.main import create_app
 
 
 @pytest.fixture(scope="session")
@@ -54,3 +57,21 @@ def db_session(test_engine: Engine) -> Generator[Session]:
         session.close()
         outer_transaction.rollback()
         connection.close()
+
+
+@pytest.fixture()
+def test_client(db_session: Session) -> Generator[TestClient]:
+    """Provide a test client using the isolated test database session."""
+
+    test_app = create_app(initialize_db=False)
+
+    def override_get_db() -> Generator[Session]:
+        yield db_session
+
+    test_app.dependency_overrides[get_db] = override_get_db
+
+    try:
+        with TestClient(test_app) as client:
+            yield client
+    finally:
+        test_app.dependency_overrides.pop(get_db, None)
