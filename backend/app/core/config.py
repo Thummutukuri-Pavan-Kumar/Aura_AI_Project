@@ -29,6 +29,20 @@ class Settings(BaseSettings):
         repr=False,
     )
 
+    jwt_secret_key: str = Field(
+        default="",
+        description="Secret used to sign JWT access tokens",
+        repr=False,
+    )
+
+    jwt_algorithm: str = "HS256"
+
+    access_token_expire_minutes: int = Field(
+        default=15,
+        gt=0,
+        le=60,
+    )
+
     model_config = SettingsConfigDict(
         env_file=BACKEND_ROOT / ".env",
         env_file_encoding="utf-8",

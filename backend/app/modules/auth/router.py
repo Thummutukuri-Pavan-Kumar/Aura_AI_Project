@@ -1,16 +1,21 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
+from app.core.jwt import create_access_token
 from app.core.security import hash_password
 from app.database.session import get_db
 from app.modules.auth.schemas import (
+    AccessTokenResponse,
     RegisteredUserResponse,
     RegisteredWorkspaceResponse,
+    UserLoginRequest,
     UserRegistrationRequest,
     UserRegistrationResponse,
 )
 from app.modules.auth.service import (
     UserAlreadyExistsError,
+    authenticate_user,
     register_user,
 )
 
@@ -48,4 +53,36 @@ def register(
     return UserRegistrationResponse(
         user=RegisteredUserResponse.model_validate(user),
         workspace=RegisteredWorkspaceResponse.model_validate(workspace),
+    )
+
+
+@router.post(
+    "/login",
+    response_model=AccessTokenResponse,
+    status_code=status.HTTP_200_OK,
+)
+def login(
+    payload: UserLoginRequest,
+    db: Session = Depends(get_db),
+) -> AccessTokenResponse:
+    """Authenticate a user and return an access token."""
+
+    user = authenticate_user(
+        db=db,
+        email=str(payload.email),
+        password=payload.password,
+    )
+
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    access_token = create_access_token(str(user.id))
+
+    return AccessTokenResponse(
+        access_token=access_token,
+        expires_in=settings.access_token_expire_minutes * 60,
     )

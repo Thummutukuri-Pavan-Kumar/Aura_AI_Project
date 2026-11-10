@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import (
     BaseModel,
@@ -53,3 +54,28 @@ class UserRegistrationResponse(BaseModel):
 
     user: RegisteredUserResponse
     workspace: RegisteredWorkspaceResponse
+
+
+class UserLoginRequest(BaseModel):
+    """Validate user login credentials."""
+
+    email: EmailStr
+    password: str = Field(
+        min_length=1,
+        max_length=128,
+    )
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: EmailStr) -> str:
+        """Normalize email addresses for consistent account lookup."""
+
+        return str(value).strip().lower()
+
+
+class AccessTokenResponse(BaseModel):
+    """Return a signed access token."""
+
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int = Field(gt=0)
