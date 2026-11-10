@@ -5,8 +5,10 @@ from app.core.config import settings
 from app.core.jwt import create_access_token
 from app.core.security import hash_password
 from app.database.session import get_db
+from app.modules.auth.dependencies import get_current_user
 from app.modules.auth.schemas import (
     AccessTokenResponse,
+    CurrentUserResponse,
     RegisteredUserResponse,
     RegisteredWorkspaceResponse,
     UserLoginRequest,
@@ -18,6 +20,7 @@ from app.modules.auth.service import (
     authenticate_user,
     register_user,
 )
+from app.modules.users.models import User
 
 router = APIRouter(
     prefix="/auth",
@@ -86,3 +89,16 @@ def login(
         access_token=access_token,
         expires_in=settings.access_token_expire_minutes * 60,
     )
+
+
+@router.get(
+    "/me",
+    response_model=CurrentUserResponse,
+    status_code=status.HTTP_200_OK,
+)
+def get_authenticated_user(
+    current_user: User = Depends(get_current_user),
+) -> CurrentUserResponse:
+    """Return the currently authenticated user's profile."""
+
+    return current_user
