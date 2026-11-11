@@ -1,0 +1,170 @@
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.orm import Session
+
+from app.database.session import get_db
+from app.modules.auth.dependencies import get_current_user
+from app.modules.users.models import User
+from app.modules.workspaces.dependencies import (
+    get_workspace_membership,
+    require_workspace_roles,
+)
+from app.modules.workspaces.models import WorkspaceMember
+from app.modules.workspaces.schemas import (
+    WorkspaceCreateRequest,
+    WorkspaceListResponse,
+    WorkspaceMemberListResponse,
+    WorkspaceMemberResponse,
+    WorkspaceResponse,
+    WorkspaceUpdateRequest,
+)
+from app.modules.workspaces.service import (
+    create_workspace,
+    get_workspace,
+    list_user_workspaces,
+    list_workspace_members,
+    update_workspace,
+)
+
+router = APIRouter(prefix="/workspaces", tags=["Workspaces"])
+
+
+@router.post(
+    "",
+    response_model=WorkspaceResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_workspace_endpoint(
+    payload: WorkspaceCreateRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> WorkspaceResponse:
+    """Create a workspace for the authenticated user."""
+
+    return create_workspace(
+        db,
+        name=payload.name,
+        owner=current_user,
+    )
+
+
+@router.get("", response_model=WorkspaceListResponse)
+def list_workspaces_endpoint(
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> WorkspaceListResponse:
+    """List workspaces accessible to the authenticated user."""
+
+    workspaces, total = list_user_workspaces(
+        db,
+        user_id=current_user.id,
+        limit=limit,
+        offset=offset,
+    )
+
+    return WorkspaceListResponse(items=workspaces, total=total)
+
+
+@router.get(
+    "/{workspace_id}",
+    response_model=WorkspaceResponse,
+)
+def get_workspace_endpoint(
+    workspace_id: UUID,
+    membership: Annotated[
+        WorkspaceMember,
+        Depends(get_workspace_membership),
+    ],
+    db: Annotated[Session, Depends(get_db)],
+) -> WorkspaceResponse:
+    """Retrieve a workspace after verifying membership."""
+
+    workspace = get_workspace(
+        db,
+        workspace_id=workspace_id,
+    )
+
+    if workspace is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found.",
+        )
+
+    return workspace
+
+
+@router.patch(
+    "/{workspace_id}",
+    response_model=WorkspaceResponse,
+)
+def update_workspace_endpoint(
+    workspace_id: UUID,
+    payload: WorkspaceUpdateRequest,
+    membership: Annotated[
+        WorkspaceMember,
+        Depends(require_workspace_roles("owner", "admin")),
+    ],
+    db: Annotated[Session, Depends(get_db)],
+) -> WorkspaceResponse:
+    """Update a workspace as its owner or an admin."""
+
+    workspace = get_workspace(
+        db,
+        workspace_id=workspace_id,
+    )
+
+    if workspace is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found.",
+        )
+
+    return update_workspace(
+        db,
+        workspace=workspace,
+        name=payload.name,
+    )
+
+
+@router.get(
+    "/{workspace_id}/members",
+    response_model=WorkspaceMemberListResponse,
+)
+def list_workspace_members_endpoint(
+    workspace_id: UUID,
+    membership: Annotated[
+        WorkspaceMember,
+        Depends(get_workspace_membership),
+    ],
+    db: Annotated[Session, Depends(get_db)],
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> WorkspaceMemberListResponse:
+    """List workspace members with pagination after verifying membership."""
+
+    members, total = list_workspace_members(
+        db,
+        workspace_id=workspace_id,
+        limit=limit,
+        offset=offset,
+    )
+
+    items = [
+        WorkspaceMemberResponse(
+            id=member.id,
+            user_id=member.user_id,
+            role=member.role,
+            joined_at=member.joined_at,
+            email=member.user.email,
+        )
+        for member in members
+    ]
+
+    return WorkspaceMemberListResponse(
+        items=items,
+        total=total,
+    )

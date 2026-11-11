@@ -17,6 +17,7 @@ from app.core.logging import configure_logging
 from app.database.session import dispose_database, initialize_database
 from app.modules.auth.router import router as auth_router
 from app.modules.metadata.router import router as metadata_router
+from app.modules.workspaces.router import router as workspaces_router
 
 configure_logging(settings.log_level)
 
@@ -78,6 +79,10 @@ def create_app(*, initialize_db: bool = True) -> FastAPI:
     )
     application.include_router(
         metadata_router,
+        prefix=settings.api_v1_prefix,
+    )
+    application.include_router(
+        workspaces_router,
         prefix=settings.api_v1_prefix,
     )
 
