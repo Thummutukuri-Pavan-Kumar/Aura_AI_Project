@@ -79,3 +79,19 @@ class AddWorkspaceMemberRequest(BaseModel):
     @classmethod
     def normalize_email(cls, value: EmailStr) -> str:
         return str(value).strip().lower()
+
+
+class UpdateWorkspaceMemberRoleRequest(BaseModel):
+    """Validate a workspace member role update."""
+
+    role: str = Field(min_length=1, max_length=20)
+
+    @field_validator("role")
+    @classmethod
+    def validate_role(cls, value: str) -> str:
+        normalized_role = value.strip().lower()
+
+        if normalized_role not in {"admin", "member"}:
+            raise ValueError("Role must be either 'admin' or 'member'.")
+
+        return normalized_role

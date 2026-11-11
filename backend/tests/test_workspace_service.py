@@ -1,0 +1,463 @@
+"""Unit tests for workspace member role updates and removal."""
+
+from uuid import UUID
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.security import hash_password
+from app.modules.auth.service import register_user
+from app.modules.users.models import User
+from app.modules.workspaces.models import Workspace, WorkspaceMember
+from app.modules.workspaces.service import (
+    WorkspaceMemberNotFoundError,
+    WorkspaceMemberPermissionError,
+    WorkspaceOwnerModificationError,
+    create_workspace,
+    remove_workspace_member,
+    update_workspace_member_role,
+)
+
+PASSWORD = "SecurePassword123!"
+
+
+def create_test_user(db_session: Session, email: str) -> User:
+    """Create a test user through the actual registration service."""
+    hashed_password = hash_password(PASSWORD)
+    user, _ = register_user(db_session, email, hashed_password)
+    return user
+
+
+def create_test_workspace(
+    db_session: Session,
+    owner_email: str,
+    workspace_name: str = "Service Test Workspace",
+) -> tuple[User, Workspace]:
+    """Create a user and a separate workspace owned by that user."""
+    owner = create_test_user(db_session, owner_email)
+    # Registration creates a personal workspace. This test creates a
+    # separate workspace so each test has an explicit workspace under test.
+    workspace = create_workspace(
+        db_session,
+        name=workspace_name,
+        owner=owner,
+    )
+    return owner, workspace
+
+
+def add_test_member(
+    db_session: Session,
+    workspace_id: UUID,
+    email: str,
+    role: str = "member",
+) -> tuple[User, WorkspaceMember]:
+    """Create a user and directly add a membership for service-level tests."""
+    user = create_test_user(db_session, email)
+    membership = WorkspaceMember(
+        workspace_id=workspace_id,
+        user_id=user.id,
+        role=role,
+    )
+    db_session.add(membership)
+    db_session.commit()
+    db_session.refresh(membership)
+    return user, membership
+
+
+def get_membership(
+    db_session: Session,
+    workspace_id: UUID,
+    user_id: UUID,
+) -> WorkspaceMember | None:
+    """Return a user's membership in a workspace, if it exists."""
+    return db_session.scalar(
+        select(WorkspaceMember).where(
+            WorkspaceMember.workspace_id == workspace_id,
+            WorkspaceMember.user_id == user_id,
+        )
+    )
+
+
+# ---------------------------------------------------------------------------
+# Role update tests
+# ---------------------------------------------------------------------------
+
+
+def test_owner_can_promote_member_to_admin(db_session: Session) -> None:
+    owner, workspace = create_test_workspace(
+        db_session,
+        "owner-promote@example.com",
+    )
+    member, _ = add_test_member(
+        db_session,
+        workspace.id,
+        "member-promote@example.com",
+    )
+
+    updated = update_workspace_member_role(
+        db_session,
+        workspace_id=workspace.id,
+        actor_id=owner.id,
+        target_user_id=member.id,
+        new_role="admin",
+    )
+
+    assert updated.role == "admin"
+
+
+def test_owner_can_demote_admin_to_member(db_session: Session) -> None:
+    owner, workspace = create_test_workspace(
+        db_session,
+        "owner-demote@example.com",
+    )
+    admin, _ = add_test_member(
+        db_session,
+        workspace.id,
+        "admin-demote@example.com",
+        role="admin",
+    )
+
+    updated = update_workspace_member_role(
+        db_session,
+        workspace_id=workspace.id,
+        actor_id=owner.id,
+        target_user_id=admin.id,
+        new_role="member",
+    )
+
+    assert updated.role == "member"
+
+
+def test_admin_cannot_change_member_role(db_session: Session) -> None:
+    _, workspace = create_test_workspace(
+        db_session,
+        "owner-admin-deny@example.com",
+    )
+    admin, _ = add_test_member(
+        db_session,
+        workspace.id,
+        "admin-role-deny@example.com",
+        role="admin",
+    )
+    member, _ = add_test_member(
+        db_session,
+        workspace.id,
+        "member-role-deny@example.com",
+    )
+
+    with pytest.raises(WorkspaceMemberPermissionError):
+        update_workspace_member_role(
+            db_session,
+            workspace_id=workspace.id,
+            actor_id=admin.id,
+            target_user_id=member.id,
+            new_role="admin",
+        )
+
+
+def test_member_cannot_change_member_role(db_session: Session) -> None:
+    _, workspace = create_test_workspace(
+        db_session,
+        "owner-member-deny@example.com",
+    )
+    member, _ = add_test_member(
+        db_session,
+        workspace.id,
+        "member-role-actor@example.com",
+    )
+    target, _ = add_test_member(
+        db_session,
+        workspace.id,
+        "member-role-target@example.com",
+    )
+
+    with pytest.raises(WorkspaceMemberPermissionError):
+        update_workspace_member_role(
+            db_session,
+            workspace_id=workspace.id,
+            actor_id=member.id,
+            target_user_id=target.id,
+            new_role="admin",
+        )
+
+
+def test_owner_cannot_change_own_role(db_session: Session) -> None:
+    owner, workspace = create_test_workspace(
+        db_session,
+        "owner-self-role@example.com",
+    )
+
+    with pytest.raises(WorkspaceMemberPermissionError):
+        update_workspace_member_role(
+            db_session,
+            workspace_id=workspace.id,
+            actor_id=owner.id,
+            target_user_id=owner.id,
+            new_role="member",
+        )
+
+
+def test_invalid_role_is_rejected(db_session: Session) -> None:
+    owner, workspace = create_test_workspace(
+        db_session,
+        "owner-invalid-role@example.com",
+    )
+    member, _ = add_test_member(
+        db_session,
+        workspace.id,
+        "member-invalid-role@example.com",
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="Invalid workspace member role",
+    ):
+        update_workspace_member_role(
+            db_session,
+            workspace_id=workspace.id,
+            actor_id=owner.id,
+            target_user_id=member.id,
+            new_role="owner",
+        )
+
+
+def test_role_update_rejects_missing_target(db_session: Session) -> None:
+    owner, workspace = create_test_workspace(
+        db_session,
+        "owner-missing-target@example.com",
+    )
+    missing_user_id = UUID("00000000-0000-0000-0000-000000000001")
+
+    with pytest.raises(WorkspaceMemberNotFoundError):
+        update_workspace_member_role(
+            db_session,
+            workspace_id=workspace.id,
+            actor_id=owner.id,
+            target_user_id=missing_user_id,
+            new_role="admin",
+        )
+
+
+# ---------------------------------------------------------------------------
+# Member removal tests
+# ---------------------------------------------------------------------------
+
+
+def test_owner_can_remove_regular_member(db_session: Session) -> None:
+    owner, workspace = create_test_workspace(
+        db_session,
+        "owner-remove-member@example.com",
+    )
+    member, _ = add_test_member(
+        db_session,
+        workspace.id,
+        "member-remove@example.com",
+    )
+
+    remove_workspace_member(
+        db_session,
+        workspace_id=workspace.id,
+        actor_id=owner.id,
+        target_user_id=member.id,
+    )
+
+    assert get_membership(db_session, workspace.id, member.id) is None
+
+
+def test_owner_can_remove_admin(db_session: Session) -> None:
+    owner, workspace = create_test_workspace(
+        db_session,
+        "owner-remove-admin@example.com",
+    )
+    admin, _ = add_test_member(
+        db_session,
+        workspace.id,
+        "admin-remove@example.com",
+        role="admin",
+    )
+
+    remove_workspace_member(
+        db_session,
+        workspace_id=workspace.id,
+        actor_id=owner.id,
+        target_user_id=admin.id,
+    )
+
+    assert get_membership(db_session, workspace.id, admin.id) is None
+
+
+def test_admin_can_remove_regular_member(db_session: Session) -> None:
+    _, workspace = create_test_workspace(
+        db_session,
+        "owner-admin-remove@example.com",
+    )
+    admin, _ = add_test_member(
+        db_session,
+        workspace.id,
+        "admin-remove-member@example.com",
+        role="admin",
+    )
+    member, _ = add_test_member(
+        db_session,
+        workspace.id,
+        "member-removed-by-admin@example.com",
+    )
+
+    remove_workspace_member(
+        db_session,
+        workspace_id=workspace.id,
+        actor_id=admin.id,
+        target_user_id=member.id,
+    )
+
+    assert get_membership(db_session, workspace.id, member.id) is None
+
+
+def test_admin_cannot_remove_another_admin(db_session: Session) -> None:
+    _, workspace = create_test_workspace(
+        db_session,
+        "owner-admin-deny-remove@example.com",
+    )
+    admin_one, _ = add_test_member(
+        db_session,
+        workspace.id,
+        "admin-one@example.com",
+        role="admin",
+    )
+    admin_two, _ = add_test_member(
+        db_session,
+        workspace.id,
+        "admin-two@example.com",
+        role="admin",
+    )
+
+    with pytest.raises(WorkspaceMemberPermissionError):
+        remove_workspace_member(
+            db_session,
+            workspace_id=workspace.id,
+            actor_id=admin_one.id,
+            target_user_id=admin_two.id,
+        )
+
+
+def test_member_cannot_remove_another_member(db_session: Session) -> None:
+    _, workspace = create_test_workspace(
+        db_session,
+        "owner-member-deny-remove@example.com",
+    )
+    member_one, _ = add_test_member(
+        db_session,
+        workspace.id,
+        "member-one@example.com",
+    )
+    member_two, _ = add_test_member(
+        db_session,
+        workspace.id,
+        "member-two@example.com",
+    )
+
+    with pytest.raises(WorkspaceMemberPermissionError):
+        remove_workspace_member(
+            db_session,
+            workspace_id=workspace.id,
+            actor_id=member_one.id,
+            target_user_id=member_two.id,
+        )
+
+
+def test_member_cannot_remove_self(db_session: Session) -> None:
+    _, workspace = create_test_workspace(
+        db_session,
+        "owner-self-remove@example.com",
+    )
+    member, _ = add_test_member(
+        db_session,
+        workspace.id,
+        "member-self-remove@example.com",
+    )
+
+    with pytest.raises(WorkspaceMemberPermissionError):
+        remove_workspace_member(
+            db_session,
+            workspace_id=workspace.id,
+            actor_id=member.id,
+            target_user_id=member.id,
+        )
+
+
+def test_workspace_owner_cannot_be_removed(db_session: Session) -> None:
+    owner, workspace = create_test_workspace(
+        db_session,
+        "owner-protected-remove@example.com",
+    )
+    member, _ = add_test_member(
+        db_session,
+        workspace.id,
+        "member-owner-remove@example.com",
+    )
+
+    with pytest.raises(WorkspaceOwnerModificationError):
+        remove_workspace_member(
+            db_session,
+            workspace_id=workspace.id,
+            actor_id=member.id,
+            target_user_id=owner.id,
+        )
+
+    owner_membership = get_membership(
+        db_session,
+        workspace.id,
+        owner.id,
+    )
+    assert owner_membership is not None
+    assert owner_membership.role == "owner"
+
+
+def test_remove_missing_member_raises_error(db_session: Session) -> None:
+    owner, workspace = create_test_workspace(
+        db_session,
+        "owner-missing-remove@example.com",
+    )
+    missing_user_id = UUID("00000000-0000-0000-0000-000000000002")
+
+    with pytest.raises(WorkspaceMemberNotFoundError):
+        remove_workspace_member(
+            db_session,
+            workspace_id=workspace.id,
+            actor_id=owner.id,
+            target_user_id=missing_user_id,
+        )
+
+
+def test_role_update_rejects_missing_workspace(db_session: Session) -> None:
+    owner = create_test_user(
+        db_session,
+        "owner-missing-workspace@example.com",
+    )
+    missing_workspace_id = UUID("00000000-0000-0000-0000-000000000003")
+
+    with pytest.raises(WorkspaceMemberNotFoundError):
+        update_workspace_member_role(
+            db_session,
+            workspace_id=missing_workspace_id,
+            actor_id=owner.id,
+            target_user_id=owner.id,
+            new_role="admin",
+        )
+
+
+def test_remove_rejects_missing_workspace(db_session: Session) -> None:
+    owner = create_test_user(
+        db_session,
+        "owner-missing-remove-workspace@example.com",
+    )
+    missing_workspace_id = UUID("00000000-0000-0000-0000-000000000004")
+
+    with pytest.raises(WorkspaceMemberNotFoundError):
+        remove_workspace_member(
+            db_session,
+            workspace_id=missing_workspace_id,
+            actor_id=owner.id,
+            target_user_id=owner.id,
+        )
