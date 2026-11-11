@@ -576,3 +576,279 @@ def test_workspace_members_endpoint_rejects_invalid_pagination(
     )
 
     assert response.status_code == 422
+
+
+def test_owner_can_add_workspace_member(
+    test_client,
+):
+    """Workspace owners can add existing users as members."""
+
+    _, owner_token = register_and_login(
+        test_client,
+        email="add-member-owner@example.com",
+    )
+    member_data, _ = register_and_login(
+        test_client,
+        email="add-member-user@example.com",
+    )
+
+    workspace = create_workspace(
+        test_client,
+        owner_token,
+    )
+
+    response = test_client.post(
+        f"/api/v1/workspaces/{workspace['id']}/members",
+        json={"email": member_data["email"]},
+        headers=auth_headers(owner_token),
+    )
+
+    assert response.status_code == 201
+
+    data = response.json()
+
+    assert data["user_id"] == member_data["id"]
+    assert data["email"] == member_data["email"]
+    assert data["role"] == "member"
+    assert "hashed_password" not in data
+    assert "password" not in data
+
+
+def test_admin_can_add_workspace_member(
+    test_client,
+    db_session: Session,
+):
+    """Workspace admins can add existing users as members."""
+
+    _, owner_token = register_and_login(
+        test_client,
+        email="add-admin-owner@example.com",
+    )
+    admin_data, admin_token = register_and_login(
+        test_client,
+        email="add-admin-user@example.com",
+    )
+    member_data, _ = register_and_login(
+        test_client,
+        email="add-admin-member@example.com",
+    )
+
+    workspace = create_workspace(
+        test_client,
+        owner_token,
+    )
+
+    admin = db_session.get(User, admin_data["id"])
+    assert admin is not None
+
+    db_session.add(
+        WorkspaceMember(
+            workspace_id=workspace["id"],
+            user_id=admin.id,
+            role="admin",
+        )
+    )
+    db_session.commit()
+
+    response = test_client.post(
+        f"/api/v1/workspaces/{workspace['id']}/members",
+        json={"email": member_data["email"]},
+        headers=auth_headers(admin_token),
+    )
+
+    assert response.status_code == 201
+    assert response.json()["user_id"] == member_data["id"]
+    assert response.json()["role"] == "member"
+
+
+def test_regular_member_cannot_add_workspace_member(
+    test_client,
+    db_session: Session,
+):
+    """Regular workspace members cannot add other users."""
+
+    _, owner_token = register_and_login(
+        test_client,
+        email="add-forbidden-owner@example.com",
+    )
+    member_data, member_token = register_and_login(
+        test_client,
+        email="add-forbidden-member@example.com",
+    )
+    target_data, _ = register_and_login(
+        test_client,
+        email="add-forbidden-target@example.com",
+    )
+
+    workspace = create_workspace(
+        test_client,
+        owner_token,
+    )
+
+    db_session.add(
+        WorkspaceMember(
+            workspace_id=workspace["id"],
+            user_id=member_data["id"],
+            role="member",
+        )
+    )
+    db_session.commit()
+
+    response = test_client.post(
+        f"/api/v1/workspaces/{workspace['id']}/members",
+        json={"email": target_data["email"]},
+        headers=auth_headers(member_token),
+    )
+
+    assert response.status_code == 403
+
+
+def test_non_member_cannot_add_workspace_member(
+    test_client,
+):
+    """Non-members cannot add users to another workspace."""
+
+    _, owner_token = register_and_login(
+        test_client,
+        email="add-outsider-owner@example.com",
+    )
+    _, outsider_token = register_and_login(
+        test_client,
+        email="add-outsider-user@example.com",
+    )
+    target_data, _ = register_and_login(
+        test_client,
+        email="add-outsider-target@example.com",
+    )
+
+    workspace = create_workspace(
+        test_client,
+        owner_token,
+    )
+
+    response = test_client.post(
+        f"/api/v1/workspaces/{workspace['id']}/members",
+        json={"email": target_data["email"]},
+        headers=auth_headers(outsider_token),
+    )
+
+    assert response.status_code == 404
+
+
+def test_add_workspace_member_rejects_unknown_user(
+    test_client,
+):
+    """Unknown email addresses must return 404."""
+
+    _, owner_token = register_and_login(
+        test_client,
+        email="add-unknown-owner@example.com",
+    )
+
+    workspace = create_workspace(
+        test_client,
+        owner_token,
+    )
+
+    response = test_client.post(
+        f"/api/v1/workspaces/{workspace['id']}/members",
+        json={"email": "unknown-user@example.com"},
+        headers=auth_headers(owner_token),
+    )
+
+    assert response.status_code == 404
+
+
+def test_add_workspace_member_rejects_inactive_user(
+    test_client,
+    db_session: Session,
+):
+    """Inactive users cannot be added to a workspace."""
+
+    _, owner_token = register_and_login(
+        test_client,
+        email="add-inactive-owner@example.com",
+    )
+    inactive_data, _ = register_and_login(
+        test_client,
+        email="add-inactive-user@example.com",
+    )
+
+    workspace = create_workspace(
+        test_client,
+        owner_token,
+    )
+
+    inactive_user = db_session.get(User, inactive_data["id"])
+    assert inactive_user is not None
+
+    inactive_user.is_active = False
+    db_session.commit()
+
+    response = test_client.post(
+        f"/api/v1/workspaces/{workspace['id']}/members",
+        json={"email": inactive_data["email"]},
+        headers=auth_headers(owner_token),
+    )
+
+    assert response.status_code == 404
+
+
+def test_add_workspace_member_rejects_duplicate_membership(
+    test_client,
+):
+    """Adding an existing workspace member must return 409."""
+
+    _, owner_token = register_and_login(
+        test_client,
+        email="add-duplicate-owner@example.com",
+    )
+    member_data, _ = register_and_login(
+        test_client,
+        email="add-duplicate-user@example.com",
+    )
+
+    workspace = create_workspace(
+        test_client,
+        owner_token,
+    )
+
+    first_response = test_client.post(
+        f"/api/v1/workspaces/{workspace['id']}/members",
+        json={"email": member_data["email"]},
+        headers=auth_headers(owner_token),
+    )
+
+    assert first_response.status_code == 201
+
+    second_response = test_client.post(
+        f"/api/v1/workspaces/{workspace['id']}/members",
+        json={"email": member_data["email"]},
+        headers=auth_headers(owner_token),
+    )
+
+    assert second_response.status_code == 409
+
+
+def test_add_workspace_member_rejects_invalid_email(
+    test_client,
+):
+    """Invalid email addresses must fail request validation."""
+
+    _, owner_token = register_and_login(
+        test_client,
+        email="add-invalid-email-owner@example.com",
+    )
+
+    workspace = create_workspace(
+        test_client,
+        owner_token,
+    )
+
+    response = test_client.post(
+        f"/api/v1/workspaces/{workspace['id']}/members",
+        json={"email": "not-a-valid-email"},
+        headers=auth_headers(owner_token),
+    )
+
+    assert response.status_code == 422

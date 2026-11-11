@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 
 class WorkspaceCreateRequest(BaseModel):
@@ -68,3 +68,14 @@ class WorkspaceMemberListResponse(BaseModel):
 
     items: list[WorkspaceMemberResponse]
     total: int
+
+
+class AddWorkspaceMemberRequest(BaseModel):
+    """Validate a request to add an existing user to a workspace."""
+
+    email: EmailStr
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: EmailStr) -> str:
+        return str(value).strip().lower()

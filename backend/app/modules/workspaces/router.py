@@ -13,6 +13,7 @@ from app.modules.workspaces.dependencies import (
 )
 from app.modules.workspaces.models import WorkspaceMember
 from app.modules.workspaces.schemas import (
+    AddWorkspaceMemberRequest,
     WorkspaceCreateRequest,
     WorkspaceListResponse,
     WorkspaceMemberListResponse,
@@ -21,6 +22,9 @@ from app.modules.workspaces.schemas import (
     WorkspaceUpdateRequest,
 )
 from app.modules.workspaces.service import (
+    WorkspaceMemberAlreadyExistsError,
+    WorkspaceUserNotFoundError,
+    add_workspace_member,
     create_workspace,
     get_workspace,
     list_user_workspaces,
@@ -127,6 +131,50 @@ def update_workspace_endpoint(
         db,
         workspace=workspace,
         name=payload.name,
+    )
+
+
+@router.post(
+    "/{workspace_id}/members",
+    response_model=WorkspaceMemberResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def add_workspace_member_endpoint(
+    workspace_id: UUID,
+    payload: AddWorkspaceMemberRequest,
+    membership: Annotated[
+        WorkspaceMember,
+        Depends(require_workspace_roles("owner", "admin")),
+    ],
+    db: Annotated[Session, Depends(get_db)],
+) -> WorkspaceMemberResponse:
+    """Add an existing active user as a workspace member."""
+
+    try:
+        member = add_workspace_member(
+            db,
+            workspace_id=workspace_id,
+            email=str(payload.email),
+        )
+
+    except WorkspaceUserNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+
+    except WorkspaceMemberAlreadyExistsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+    return WorkspaceMemberResponse(
+        id=member.id,
+        user_id=member.user_id,
+        role=member.role,
+        joined_at=member.joined_at,
+        email=member.user.email,
     )
 
 

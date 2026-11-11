@@ -2,6 +2,7 @@ import logging
 from uuid import UUID
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.modules.users.models import User
@@ -152,3 +153,100 @@ def list_workspace_members(
     total = db.scalar(count_statement) or 0
 
     return members, total
+
+
+class WorkspaceUserNotFoundError(Exception):
+    """Raised when an existing active user cannot be found."""
+
+
+class WorkspaceMemberAlreadyExistsError(Exception):
+    """Raised when a user is already a workspace member."""
+
+
+def add_workspace_member(
+    db: Session,
+    *,
+    workspace_id: UUID,
+    email: str,
+) -> WorkspaceMember:
+    """Add an existing active user to a workspace as a member."""
+
+    normalized_email = email.strip().lower()
+
+    try:
+        user = db.scalar(
+            select(User).where(
+                User.email == normalized_email,
+                User.is_active.is_(True),
+            )
+        )
+
+        if user is None:
+            raise WorkspaceUserNotFoundError(
+                "No active user found with this email address."
+            )
+
+        existing_membership = db.scalar(
+            select(WorkspaceMember).where(
+                WorkspaceMember.workspace_id == workspace_id,
+                WorkspaceMember.user_id == user.id,
+            )
+        )
+
+        if existing_membership is not None:
+            raise WorkspaceMemberAlreadyExistsError(
+                "This user is already a workspace member."
+            )
+
+        membership = WorkspaceMember(
+            workspace_id=workspace_id,
+            user_id=user.id,
+            role="member",
+        )
+        membership.user = user
+
+        db.add(membership)
+        db.commit()
+        db.refresh(membership)
+
+        logger.info(
+            "Workspace member added: workspace_id=%s user_id=%s",
+            workspace_id,
+            user.id,
+        )
+
+        return membership
+
+    except (WorkspaceUserNotFoundError, WorkspaceMemberAlreadyExistsError):
+        db.rollback()
+        raise
+
+    except IntegrityError as exc:
+        db.rollback()
+
+        original_error = getattr(exc, "orig", None)
+        diagnostic = getattr(original_error, "diag", None)
+        constraint_name = getattr(diagnostic, "constraint_name", None)
+
+        if constraint_name == "uq_workspace_member_user":
+            logger.warning(
+                "Duplicate workspace membership rejected: workspace_id=%s",
+                workspace_id,
+            )
+            raise WorkspaceMemberAlreadyExistsError(
+                "This user is already a workspace member."
+            ) from exc
+
+        logger.exception(
+            "Workspace membership integrity error: workspace_id=%s",
+            workspace_id,
+        )
+        raise
+
+    except Exception:
+        db.rollback()
+        logger.exception(
+            "Failed to add workspace member: workspace_id=%s",
+            workspace_id,
+        )
+        raise
