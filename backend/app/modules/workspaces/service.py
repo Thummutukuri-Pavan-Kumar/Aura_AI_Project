@@ -1,4 +1,3 @@
-
 import logging
 from uuid import UUID
 
@@ -216,11 +215,7 @@ def _lock_workspace(
     Membership mutation services must acquire this lock first so concurrent
     mutations for the same workspace follow a consistent locking order.
     """
-    statement = (
-        select(Workspace)
-        .where(Workspace.id == workspace_id)
-        .with_for_update()
-    )
+    statement = select(Workspace).where(Workspace.id == workspace_id).with_for_update()
     return db.scalar(statement)
 
 
@@ -476,9 +471,7 @@ def update_workspace_member_role(
         )
 
         if target_membership is None:
-            raise WorkspaceMemberNotFoundError(
-                "Workspace member not found."
-            )
+            raise WorkspaceMemberNotFoundError("Workspace member not found.")
 
         if target_membership.role == "owner":
             raise WorkspaceOwnerModificationError(
@@ -563,9 +556,7 @@ def remove_workspace_member(
         )
 
         if target_membership is None:
-            raise WorkspaceMemberNotFoundError(
-                "Workspace member not found."
-            )
+            raise WorkspaceMemberNotFoundError("Workspace member not found.")
 
         if target_membership.role == "owner":
             raise WorkspaceOwnerModificationError(
@@ -579,10 +570,7 @@ def remove_workspace_member(
 
         if actor_membership.role == "owner":
             pass
-        elif (
-            actor_membership.role == "admin"
-            and target_membership.role == "member"
-        ):
+        elif actor_membership.role == "admin" and target_membership.role == "member":
             pass
         else:
             raise WorkspaceMemberPermissionError(
@@ -593,8 +581,7 @@ def remove_workspace_member(
         db.commit()
 
         logger.info(
-            "Workspace member removed: "
-            "workspace_id=%s actor_id=%s target_user_id=%s",
+            "Workspace member removed: workspace_id=%s actor_id=%s target_user_id=%s",
             workspace_id,
             actor_id,
             target_user_id,
