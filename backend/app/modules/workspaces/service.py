@@ -24,10 +24,7 @@ def create_workspace(
 ) -> Workspace:
     """Create a workspace and its owner membership atomically."""
 
-    workspace = Workspace(
-        name=name,
-        owner_id=owner.id,
-    )
+    workspace = Workspace(name=name, owner_id=owner.id)
 
     try:
         db.add(workspace)
@@ -48,7 +45,6 @@ def create_workspace(
             workspace.id,
             owner.id,
         )
-
         return workspace
 
     except Exception:
@@ -77,7 +73,6 @@ def list_user_workspaces(
         .limit(limit)
         .offset(offset)
     )
-
     count_statement = (
         select(func.count())
         .select_from(WorkspaceMember)
@@ -86,7 +81,6 @@ def list_user_workspaces(
 
     workspaces = list(db.scalars(statement).all())
     total = db.scalar(count_statement) or 0
-
     return workspaces, total
 
 
@@ -110,20 +104,14 @@ def update_workspace(
 
     try:
         workspace.name = name
-
         db.commit()
         db.refresh(workspace)
 
-        logger.info(
-            "Workspace updated: workspace_id=%s",
-            workspace.id,
-        )
-
+        logger.info("Workspace updated: workspace_id=%s", workspace.id)
         return workspace
 
     except Exception:
         db.rollback()
-
         logger.exception(
             "Workspace update failed: workspace_id=%s",
             workspace.id,
@@ -156,7 +144,6 @@ def list_workspace_members(
         .limit(limit)
         .offset(offset)
     )
-
     count_statement = (
         select(func.count())
         .select_from(WorkspaceMember)
@@ -165,7 +152,6 @@ def list_workspace_members(
 
     members = list(db.scalars(statement).all())
     total = db.scalar(count_statement) or 0
-
     return members, total
 
 
@@ -207,12 +193,11 @@ def _lock_workspace(
     """
     Lock a workspace row before changing its memberships.
 
-    PostgreSQL SELECT FOR UPDATE serializes membership mutations
-    that follow this same locking strategy.
+    Membership mutation services must acquire this lock first so concurrent
+    mutations for the same workspace follow a consistent locking order.
     """
 
     statement = select(Workspace).where(Workspace.id == workspace_id).with_for_update()
-
     return db.scalar(statement)
 
 
@@ -228,8 +213,37 @@ def _get_actor_membership(
         WorkspaceMember.workspace_id == workspace_id,
         WorkspaceMember.user_id == actor_id,
     )
-
     return db.scalar(statement)
+
+
+def _require_actor_roles(
+    db: Session,
+    *,
+    workspace_id: UUID,
+    actor_id: UUID,
+    allowed_roles: set[str],
+) -> WorkspaceMember:
+    """
+    Require the actor to have one of the specified workspace roles.
+
+    The caller must lock the workspace before invoking this helper.
+    """
+
+    actor_membership = _get_actor_membership(
+        db,
+        workspace_id=workspace_id,
+        actor_id=actor_id,
+    )
+
+    if actor_membership is None:
+        raise WorkspaceMemberNotFoundError("Workspace not found.")
+
+    if actor_membership.role not in allowed_roles:
+        raise WorkspaceMemberPermissionError(
+            "You do not have permission to perform this action."
+        )
+
+    return actor_membership
 
 
 # ---------------------------------------------------------------------
@@ -241,21 +255,24 @@ def add_workspace_member(
     db: Session,
     *,
     workspace_id: UUID,
+    actor_id: UUID,
     email: str,
 ) -> WorkspaceMember:
-    """Add an existing active user to a workspace as a member."""
+    """Add an existing active user as a member after checking actor access."""
 
     normalized_email = email.strip().lower()
 
     try:
-        # Lock the workspace before modifying its memberships.
-        workspace = _lock_workspace(
-            db,
-            workspace_id=workspace_id,
-        )
-
+        workspace = _lock_workspace(db, workspace_id=workspace_id)
         if workspace is None:
             raise WorkspaceMemberNotFoundError("Workspace not found.")
+
+        _require_actor_roles(
+            db,
+            workspace_id=workspace_id,
+            actor_id=actor_id,
+            allowed_roles={"owner", "admin"},
+        )
 
         user = db.scalar(
             select(User).where(
@@ -263,7 +280,6 @@ def add_workspace_member(
                 User.is_active.is_(True),
             )
         )
-
         if user is None:
             raise WorkspaceUserNotFoundError(
                 "No active user found with this email address."
@@ -275,7 +291,6 @@ def add_workspace_member(
                 WorkspaceMember.user_id == user.id,
             )
         )
-
         if existing_membership is not None:
             raise WorkspaceMemberAlreadyExistsError(
                 "This user is already a workspace member."
@@ -286,7 +301,6 @@ def add_workspace_member(
             user_id=user.id,
             role="member",
         )
-
         membership.user = user
 
         db.add(membership)
@@ -294,17 +308,18 @@ def add_workspace_member(
         db.refresh(membership)
 
         logger.info(
-            "Workspace member added: workspace_id=%s user_id=%s",
+            "Workspace member added: workspace_id=%s actor_id=%s user_id=%s",
             workspace_id,
+            actor_id,
             user.id,
         )
-
         return membership
 
     except (
         WorkspaceMemberNotFoundError,
         WorkspaceUserNotFoundError,
         WorkspaceMemberAlreadyExistsError,
+        WorkspaceMemberPermissionError,
     ):
         db.rollback()
         raise
@@ -314,18 +329,13 @@ def add_workspace_member(
 
         original_error = getattr(exc, "orig", None)
         diagnostic = getattr(original_error, "diag", None)
-        constraint_name = getattr(
-            diagnostic,
-            "constraint_name",
-            None,
-        )
+        constraint_name = getattr(diagnostic, "constraint_name", None)
 
         if constraint_name == "uq_workspace_member_user":
             logger.warning(
                 "Duplicate workspace membership rejected: workspace_id=%s",
                 workspace_id,
             )
-
             raise WorkspaceMemberAlreadyExistsError(
                 "This user is already a workspace member."
             ) from exc
@@ -338,7 +348,6 @@ def add_workspace_member(
 
     except Exception:
         db.rollback()
-
         logger.exception(
             "Failed to add workspace member: workspace_id=%s",
             workspace_id,
@@ -362,39 +371,25 @@ def update_workspace_member_role(
     """
     Update a workspace member's role.
 
-    Only the workspace owner can change member roles.
-    The owner role cannot be assigned or modified through this operation.
+    Only the workspace owner can change roles. The owner role cannot be
+    assigned or modified through this operation.
     """
 
-    # Validate before starting the database transaction.
     new_role = new_role.strip().lower()
-
     if new_role not in {"admin", "member"}:
         raise ValueError("Invalid workspace member role.")
 
     try:
-        # Lock workspace first to serialize membership mutations.
-        workspace = _lock_workspace(
-            db,
-            workspace_id=workspace_id,
-        )
-
+        workspace = _lock_workspace(db, workspace_id=workspace_id)
         if workspace is None:
             raise WorkspaceMemberNotFoundError("Workspace not found.")
 
-        actor_membership = _get_actor_membership(
+        _require_actor_roles(
             db,
             workspace_id=workspace_id,
             actor_id=actor_id,
+            allowed_roles={"owner"},
         )
-
-        if actor_membership is None:
-            raise WorkspaceMemberNotFoundError("Workspace not found.")
-
-        if actor_membership.role != "owner":
-            raise WorkspaceMemberPermissionError(
-                "Only the workspace owner can change member roles."
-            )
 
         if actor_id == target_user_id:
             raise WorkspaceMemberPermissionError(
@@ -410,32 +405,26 @@ def update_workspace_member_role(
             )
             .with_for_update(of=WorkspaceMember)
         )
-
         if target_membership is None:
             raise WorkspaceMemberNotFoundError("Workspace member not found.")
 
         if target_membership.role == "owner":
             raise WorkspaceOwnerModificationError(
-                "The workspace owner role cannot be changed here."
+                "The workspace owner cannot be modified."
             )
 
-        previous_role = target_membership.role
         target_membership.role = new_role
-
         db.commit()
         db.refresh(target_membership)
 
         logger.info(
             "Workspace member role updated: "
-            "workspace_id=%s actor_id=%s target_user_id=%s "
-            "previous_role=%s new_role=%s",
+            "workspace_id=%s actor_id=%s target_user_id=%s new_role=%s",
             workspace_id,
             actor_id,
             target_user_id,
-            previous_role,
             new_role,
         )
-
         return target_membership
 
     except (
@@ -448,7 +437,6 @@ def update_workspace_member_role(
 
     except Exception:
         db.rollback()
-
         logger.exception(
             "Workspace member role update failed: workspace_id=%s",
             workspace_id,
@@ -471,21 +459,14 @@ def remove_workspace_member(
     """
     Remove a workspace member with authorization checks.
 
-    Permissions:
-    - Owner: can remove any non-owner member.
-    - Admin: can remove regular members only.
-    - Member: cannot remove other members.
-    - Any user: cannot remove the workspace owner.
-    - Any user: cannot remove themselves through this operation.
+    Owner: may remove any non-owner member.
+    Admin: may remove regular members only.
+    Member: may not remove members.
+    No actor may remove the owner or themselves through this operation.
     """
 
     try:
-        # Lock workspace before changing memberships.
-        workspace = _lock_workspace(
-            db,
-            workspace_id=workspace_id,
-        )
-
+        workspace = _lock_workspace(db, workspace_id=workspace_id)
         if workspace is None:
             raise WorkspaceMemberNotFoundError("Workspace not found.")
 
@@ -494,7 +475,6 @@ def remove_workspace_member(
             workspace_id=workspace_id,
             actor_id=actor_id,
         )
-
         if actor_membership is None:
             raise WorkspaceMemberNotFoundError("Workspace not found.")
 
@@ -506,7 +486,6 @@ def remove_workspace_member(
             )
             .with_for_update()
         )
-
         if target_membership is None:
             raise WorkspaceMemberNotFoundError("Workspace member not found.")
 
@@ -520,14 +499,10 @@ def remove_workspace_member(
                 "You cannot remove yourself from this workspace."
             )
 
-        # Owner can remove any non-owner member.
-        # Admin can remove regular members only.
         if actor_membership.role == "owner":
             pass
-
         elif actor_membership.role == "admin" and target_membership.role == "member":
             pass
-
         else:
             raise WorkspaceMemberPermissionError(
                 "You do not have permission to remove this member."
@@ -553,7 +528,6 @@ def remove_workspace_member(
 
     except Exception:
         db.rollback()
-
         logger.exception(
             "Workspace member removal failed: workspace_id=%s",
             workspace_id,

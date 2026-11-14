@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
@@ -14,6 +14,7 @@ from app.modules.workspaces.dependencies import (
 from app.modules.workspaces.models import WorkspaceMember
 from app.modules.workspaces.schemas import (
     AddWorkspaceMemberRequest,
+    UpdateWorkspaceMemberRoleRequest,
     WorkspaceCreateRequest,
     WorkspaceListResponse,
     WorkspaceMemberListResponse,
@@ -23,13 +24,18 @@ from app.modules.workspaces.schemas import (
 )
 from app.modules.workspaces.service import (
     WorkspaceMemberAlreadyExistsError,
+    WorkspaceMemberNotFoundError,
+    WorkspaceMemberPermissionError,
+    WorkspaceOwnerModificationError,
     WorkspaceUserNotFoundError,
     add_workspace_member,
     create_workspace,
     get_workspace,
     list_user_workspaces,
     list_workspace_members,
+    remove_workspace_member,
     update_workspace,
+    update_workspace_member_role,
 )
 
 router = APIRouter(prefix="/workspaces", tags=["Workspaces"])
@@ -69,7 +75,6 @@ def list_workspaces_endpoint(
         limit=limit,
         offset=offset,
     )
-
     return WorkspaceListResponse(items=workspaces, total=total)
 
 
@@ -87,17 +92,12 @@ def get_workspace_endpoint(
 ) -> WorkspaceResponse:
     """Retrieve a workspace after verifying membership."""
 
-    workspace = get_workspace(
-        db,
-        workspace_id=workspace_id,
-    )
-
+    workspace = get_workspace(db, workspace_id=workspace_id)
     if workspace is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Workspace not found.",
         )
-
     return workspace
 
 
@@ -116,22 +116,13 @@ def update_workspace_endpoint(
 ) -> WorkspaceResponse:
     """Update a workspace as its owner or an admin."""
 
-    workspace = get_workspace(
-        db,
-        workspace_id=workspace_id,
-    )
-
+    workspace = get_workspace(db, workspace_id=workspace_id)
     if workspace is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Workspace not found.",
         )
-
-    return update_workspace(
-        db,
-        workspace=workspace,
-        name=payload.name,
-    )
+    return update_workspace(db, workspace=workspace, name=payload.name)
 
 
 @router.post(
@@ -154,18 +145,27 @@ def add_workspace_member_endpoint(
         member = add_workspace_member(
             db,
             workspace_id=workspace_id,
+            actor_id=membership.user_id,
             email=str(payload.email),
         )
-
+    except WorkspaceMemberNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
     except WorkspaceUserNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(exc),
         ) from exc
-
     except WorkspaceMemberAlreadyExistsError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except WorkspaceMemberPermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
             detail=str(exc),
         ) from exc
 
@@ -200,7 +200,6 @@ def list_workspace_members_endpoint(
         limit=limit,
         offset=offset,
     )
-
     items = [
         WorkspaceMemberResponse(
             id=member.id,
@@ -211,8 +210,99 @@ def list_workspace_members_endpoint(
         )
         for member in members
     ]
+    return WorkspaceMemberListResponse(items=items, total=total)
 
-    return WorkspaceMemberListResponse(
-        items=items,
-        total=total,
+
+@router.patch(
+    "/{workspace_id}/members/{user_id}/role",
+    response_model=WorkspaceMemberResponse,
+)
+def update_workspace_member_role_endpoint(
+    workspace_id: UUID,
+    user_id: UUID,
+    payload: UpdateWorkspaceMemberRoleRequest,
+    membership: Annotated[
+        WorkspaceMember,
+        Depends(require_workspace_roles("owner")),
+    ],
+    db: Annotated[Session, Depends(get_db)],
+) -> WorkspaceMemberResponse:
+    """Update a workspace member's role as the workspace owner."""
+
+    try:
+        member = update_workspace_member_role(
+            db,
+            workspace_id=workspace_id,
+            actor_id=membership.user_id,
+            target_user_id=user_id,
+            new_role=payload.role,
+        )
+    except WorkspaceMemberNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except WorkspaceMemberPermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from exc
+    except WorkspaceOwnerModificationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    return WorkspaceMemberResponse(
+        id=member.id,
+        user_id=member.user_id,
+        role=member.role,
+        joined_at=member.joined_at,
+        email=member.user.email,
     )
+
+
+@router.delete(
+    "/{workspace_id}/members/{user_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def remove_workspace_member_endpoint(
+    workspace_id: UUID,
+    user_id: UUID,
+    membership: Annotated[
+        WorkspaceMember,
+        Depends(require_workspace_roles("owner", "admin")),
+    ],
+    db: Annotated[Session, Depends(get_db)],
+) -> Response:
+    """Remove a workspace member with role-based authorization."""
+
+    try:
+        remove_workspace_member(
+            db,
+            workspace_id=workspace_id,
+            actor_id=membership.user_id,
+            target_user_id=user_id,
+        )
+    except WorkspaceMemberNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except WorkspaceMemberPermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from exc
+    except WorkspaceOwnerModificationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
