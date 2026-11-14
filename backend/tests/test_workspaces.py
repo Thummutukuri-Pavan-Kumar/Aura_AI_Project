@@ -852,3 +852,393 @@ def test_add_workspace_member_rejects_invalid_email(
     )
 
     assert response.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# Workspace member role update API tests
+# ---------------------------------------------------------------------------
+
+
+def test_owner_can_promote_member_to_admin(
+    test_client,
+    db_session: Session,
+):
+    """Workspace owners can promote regular members to admins."""
+
+    _, owner_token = register_and_login(
+        test_client,
+        email="role-promote-owner@example.com",
+    )
+    member_data, _ = register_and_login(
+        test_client,
+        email="role-promote-member@example.com",
+    )
+
+    workspace = create_workspace(test_client, owner_token)
+
+    db_session.add(
+        WorkspaceMember(
+            workspace_id=workspace["id"],
+            user_id=member_data["id"],
+            role="member",
+        )
+    )
+    db_session.commit()
+
+    response = test_client.patch(
+        f"/api/v1/workspaces/{workspace['id']}/members/{member_data['id']}/role",
+        json={"role": "admin"},
+        headers=auth_headers(owner_token),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["role"] == "admin"
+
+
+def test_owner_can_demote_admin_to_member(
+    test_client,
+    db_session: Session,
+):
+    """Workspace owners can demote admins to regular members."""
+
+    _, owner_token = register_and_login(
+        test_client,
+        email="role-demote-owner@example.com",
+    )
+    admin_data, _ = register_and_login(
+        test_client,
+        email="role-demote-admin@example.com",
+    )
+
+    workspace = create_workspace(test_client, owner_token)
+
+    db_session.add(
+        WorkspaceMember(
+            workspace_id=workspace["id"],
+            user_id=admin_data["id"],
+            role="admin",
+        )
+    )
+    db_session.commit()
+
+    response = test_client.patch(
+        f"/api/v1/workspaces/{workspace['id']}/members/{admin_data['id']}/role",
+        json={"role": "member"},
+        headers=auth_headers(owner_token),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["role"] == "member"
+
+
+def test_admin_cannot_update_workspace_member_role(
+    test_client,
+    db_session: Session,
+):
+    """Admins cannot change other members' roles."""
+
+    _, owner_token = register_and_login(
+        test_client,
+        email="role-admin-owner@example.com",
+    )
+    admin_data, admin_token = register_and_login(
+        test_client,
+        email="role-admin-user@example.com",
+    )
+    member_data, _ = register_and_login(
+        test_client,
+        email="role-admin-target@example.com",
+    )
+
+    workspace = create_workspace(test_client, owner_token)
+
+    for user_data, role in (
+        (admin_data, "admin"),
+        (member_data, "member"),
+    ):
+        db_session.add(
+            WorkspaceMember(
+                workspace_id=workspace["id"],
+                user_id=user_data["id"],
+                role=role,
+            )
+        )
+
+    db_session.commit()
+
+    response = test_client.patch(
+        f"/api/v1/workspaces/{workspace['id']}/members/{member_data['id']}/role",
+        json={"role": "admin"},
+        headers=auth_headers(admin_token),
+    )
+
+    assert response.status_code == 403
+
+
+def test_member_cannot_update_workspace_member_role(
+    test_client,
+    db_session: Session,
+):
+    """Regular members cannot change workspace roles."""
+
+    _, owner_token = register_and_login(
+        test_client,
+        email="role-member-owner@example.com",
+    )
+    member_data, member_token = register_and_login(
+        test_client,
+        email="role-member-user@example.com",
+    )
+    target_data, _ = register_and_login(
+        test_client,
+        email="role-member-target@example.com",
+    )
+
+    workspace = create_workspace(test_client, owner_token)
+
+    for user_data in (member_data, target_data):
+        db_session.add(
+            WorkspaceMember(
+                workspace_id=workspace["id"],
+                user_id=user_data["id"],
+                role="member",
+            )
+        )
+
+    db_session.commit()
+
+    response = test_client.patch(
+        f"/api/v1/workspaces/{workspace['id']}/members/{target_data['id']}/role",
+        json={"role": "admin"},
+        headers=auth_headers(member_token),
+    )
+
+    assert response.status_code == 403
+
+
+def test_owner_cannot_change_own_role_through_api(
+    test_client,
+):
+    """Workspace owners cannot change their own role."""
+
+    owner_data, owner_token = register_and_login(
+        test_client,
+        email="role-self-owner@example.com",
+    )
+
+    workspace = create_workspace(test_client, owner_token)
+
+    response = test_client.patch(
+        f"/api/v1/workspaces/{workspace['id']}/members/{owner_data['id']}/role",
+        json={"role": "admin"},
+        headers=auth_headers(owner_token),
+    )
+
+    assert response.status_code == 409
+
+
+def test_role_update_rejects_invalid_role(
+    test_client,
+    db_session: Session,
+):
+    """The API must reject roles outside admin and member."""
+
+    _, owner_token = register_and_login(
+        test_client,
+        email="role-invalid-owner@example.com",
+    )
+    member_data, _ = register_and_login(
+        test_client,
+        email="role-invalid-member@example.com",
+    )
+
+    workspace = create_workspace(test_client, owner_token)
+
+    db_session.add(
+        WorkspaceMember(
+            workspace_id=workspace["id"],
+            user_id=member_data["id"],
+            role="member",
+        )
+    )
+    db_session.commit()
+
+    response = test_client.patch(
+        f"/api/v1/workspaces/{workspace['id']}/members/{member_data['id']}/role",
+        json={"role": "owner"},
+        headers=auth_headers(owner_token),
+    )
+
+    assert response.status_code == 422
+
+
+def test_role_update_returns_404_for_missing_member(
+    test_client,
+):
+    """Updating a user without workspace membership returns 404."""
+
+    _, owner_token = register_and_login(
+        test_client,
+        email="role-missing-owner@example.com",
+    )
+
+    workspace = create_workspace(test_client, owner_token)
+
+    response = test_client.patch(
+        f"/api/v1/workspaces/{workspace['id']}/members/{uuid4()}/role",
+        json={"role": "admin"},
+        headers=auth_headers(owner_token),
+    )
+
+    assert response.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Workspace member removal API tests
+# ---------------------------------------------------------------------------
+
+
+def test_owner_can_remove_workspace_member(
+    test_client,
+    db_session: Session,
+):
+    """Workspace owners can remove regular members."""
+
+    _, owner_token = register_and_login(
+        test_client,
+        email="remove-owner@example.com",
+    )
+    member_data, _ = register_and_login(
+        test_client,
+        email="remove-member@example.com",
+    )
+
+    workspace = create_workspace(test_client, owner_token)
+
+    db_session.add(
+        WorkspaceMember(
+            workspace_id=workspace["id"],
+            user_id=member_data["id"],
+            role="member",
+        )
+    )
+    db_session.commit()
+
+    response = test_client.delete(
+        f"/api/v1/workspaces/{workspace['id']}/members/{member_data['id']}",
+        headers=auth_headers(owner_token),
+    )
+
+    assert response.status_code == 204
+
+    membership = db_session.scalar(
+        select(WorkspaceMember).where(
+            WorkspaceMember.workspace_id == workspace["id"],
+            WorkspaceMember.user_id == member_data["id"],
+        )
+    )
+
+    assert membership is None
+
+
+def test_admin_can_remove_regular_workspace_member(
+    test_client,
+    db_session: Session,
+):
+    """Admins can remove regular members."""
+
+    _, owner_token = register_and_login(
+        test_client,
+        email="remove-admin-owner@example.com",
+    )
+    admin_data, admin_token = register_and_login(
+        test_client,
+        email="remove-admin-user@example.com",
+    )
+    member_data, _ = register_and_login(
+        test_client,
+        email="remove-admin-target@example.com",
+    )
+
+    workspace = create_workspace(test_client, owner_token)
+
+    for user_data, role in (
+        (admin_data, "admin"),
+        (member_data, "member"),
+    ):
+        db_session.add(
+            WorkspaceMember(
+                workspace_id=workspace["id"],
+                user_id=user_data["id"],
+                role=role,
+            )
+        )
+
+    db_session.commit()
+
+    response = test_client.delete(
+        f"/api/v1/workspaces/{workspace['id']}/members/{member_data['id']}",
+        headers=auth_headers(admin_token),
+    )
+
+    assert response.status_code == 204
+
+
+def test_admin_cannot_remove_another_admin(
+    test_client,
+    db_session: Session,
+):
+    """Admins cannot remove other admins."""
+
+    _, owner_token = register_and_login(
+        test_client,
+        email="remove-admin-restriction-owner@example.com",
+    )
+    first_admin_data, first_admin_token = register_and_login(
+        test_client,
+        email="remove-first-admin@example.com",
+    )
+    second_admin_data, _ = register_and_login(
+        test_client,
+        email="remove-second-admin@example.com",
+    )
+
+    workspace = create_workspace(test_client, owner_token)
+
+    for user_data in (first_admin_data, second_admin_data):
+        db_session.add(
+            WorkspaceMember(
+                workspace_id=workspace["id"],
+                user_id=user_data["id"],
+                role="admin",
+            )
+        )
+
+    db_session.commit()
+
+    response = test_client.delete(
+        f"/api/v1/workspaces/{workspace['id']}/members/{second_admin_data['id']}",
+        headers=auth_headers(first_admin_token),
+    )
+
+    assert response.status_code == 403
+
+
+def test_workspace_owner_cannot_be_removed_through_api(
+    test_client,
+):
+    """The workspace owner cannot be removed from the workspace."""
+
+    owner_data, owner_token = register_and_login(
+        test_client,
+        email="remove-protected-owner@example.com",
+    )
+
+    workspace = create_workspace(test_client, owner_token)
+
+    response = test_client.delete(
+        f"/api/v1/workspaces/{workspace['id']}/members/{owner_data['id']}",
+        headers=auth_headers(owner_token),
+    )
+
+    assert response.status_code == 409

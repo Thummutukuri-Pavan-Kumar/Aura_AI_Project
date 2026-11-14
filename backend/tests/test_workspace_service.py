@@ -188,7 +188,7 @@ def test_owner_cannot_change_own_role(db_session: Session) -> None:
         "owner-self-role@example.com",
     )
 
-    with pytest.raises(WorkspaceMemberPermissionError):
+    with pytest.raises(WorkspaceOwnerModificationError):
         update_workspace_member_role(
             db_session,
             workspace_id=workspace.id,

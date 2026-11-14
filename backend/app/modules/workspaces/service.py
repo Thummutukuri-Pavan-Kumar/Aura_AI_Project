@@ -392,8 +392,8 @@ def update_workspace_member_role(
         )
 
         if actor_id == target_user_id:
-            raise WorkspaceMemberPermissionError(
-                "You cannot change your own workspace role."
+            raise WorkspaceOwnerModificationError(
+                "The workspace owner cannot change their own role."
             )
 
         target_membership = db.scalar(
