@@ -44,6 +44,42 @@ def _lock_workspace(db: Session, workspace_id: UUID) -> Workspace:
     return workspace
 
 
+def _validate_workspace_ownership(
+    db: Session,
+    *,
+    workspace_id: UUID,
+) -> None:
+    """
+    Verify that exactly one owner membership matches Workspace.owner_id.
+
+    The workspace row must already be locked by the calling service.
+    """
+
+    workspace = db.get(Workspace, workspace_id)
+
+    if workspace is None:
+        raise ProjectWorkspaceNotFoundError("Workspace not found.")
+
+    owner_ids = list(
+        db.scalars(
+            select(WorkspaceMember.user_id).where(
+                WorkspaceMember.workspace_id == workspace_id,
+                WorkspaceMember.role == "owner",
+            )
+        ).all()
+    )
+
+    if len(owner_ids) != 1 or owner_ids[0] != workspace.owner_id:
+        logger.error(
+            "Workspace ownership integrity failure: workspace_id=%s",
+            workspace_id,
+        )
+
+        raise ProjectPermissionError(
+            "Workspace ownership configuration is inconsistent."
+        )
+
+
 def _get_membership(
     db: Session,
     workspace_id: UUID,
@@ -69,7 +105,12 @@ def _require_manager(
     workspace_id: UUID,
     user_id: UUID,
 ) -> WorkspaceMember:
-    """Require workspace owner or admin permissions."""
+    """Require a valid workspace owner or admin."""
+
+    _validate_workspace_ownership(
+        db,
+        workspace_id=workspace_id,
+    )
 
     membership = _get_membership(db, workspace_id, user_id)
 
@@ -128,7 +169,12 @@ def create_project(
 
     try:
         _lock_workspace(db, workspace_id)
-        _require_manager(db, workspace_id, actor_id)
+
+        _require_manager(
+            db,
+            workspace_id,
+            actor_id,
+        )
 
         project = Project(
             workspace_id=workspace_id,
@@ -164,6 +210,7 @@ def create_project(
 
     except Exception:
         db.rollback()
+
         logger.exception(
             "Project creation failed: workspace_id=%s actor_id=%s",
             workspace_id,
@@ -215,7 +262,12 @@ def get_project(
     """Retrieve a project after verifying workspace membership."""
 
     _get_membership(db, workspace_id, actor_id)
-    return _get_project(db, workspace_id, project_id)
+
+    return _get_project(
+        db,
+        workspace_id,
+        project_id,
+    )
 
 
 def update_project(
@@ -230,7 +282,12 @@ def update_project(
 
     try:
         _lock_workspace(db, workspace_id)
-        _require_manager(db, workspace_id, actor_id)
+
+        _require_manager(
+            db,
+            workspace_id,
+            actor_id,
+        )
 
         project = _get_project(
             db,
@@ -238,6 +295,7 @@ def update_project(
             project_id,
             lock=True,
         )
+
         if project.is_archived:
             raise ProjectArchivedError("Archived projects cannot be updated.")
 
@@ -270,6 +328,7 @@ def update_project(
 
     except Exception:
         db.rollback()
+
         logger.exception(
             "Project update failed: workspace_id=%s project_id=%s",
             workspace_id,
@@ -289,7 +348,12 @@ def archive_project(
 
     try:
         _lock_workspace(db, workspace_id)
-        _require_manager(db, workspace_id, actor_id)
+
+        _require_manager(
+            db,
+            workspace_id,
+            actor_id,
+        )
 
         project = _get_project(
             db,
@@ -314,6 +378,7 @@ def archive_project(
 
     except Exception:
         db.rollback()
+
         logger.exception(
             "Project archival failed: workspace_id=%s project_id=%s",
             workspace_id,

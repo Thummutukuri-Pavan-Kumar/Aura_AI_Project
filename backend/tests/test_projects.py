@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.projects.models import Project
 from app.modules.users.models import User
-from app.modules.workspaces.models import WorkspaceMember
+from app.modules.workspaces.models import Workspace, WorkspaceMember
 
 
 def register_and_login(client, *, email: str) -> tuple[dict, str]:
@@ -690,3 +690,61 @@ def test_archived_project_can_be_included_explicitly(test_client):
     assert response.status_code == 200
     assert response.json()["total"] == 1
     assert response.json()["items"][0]["is_archived"] is True
+
+
+def test_project_creation_rejects_inconsistent_workspace_ownership(
+    test_client,
+    db_session,
+):
+    owner, owner_token = register_and_login(
+        test_client,
+        email="ownership-owner@example.com",
+    )
+
+    admin, admin_token = register_and_login(
+        test_client,
+        email="ownership-admin@example.com",
+    )
+
+    replacement, _ = register_and_login(
+        test_client,
+        email="ownership-replacement@example.com",
+    )
+
+    workspace_data = create_workspace(
+        test_client,
+        owner_token,
+    )
+
+    add_workspace_member(
+        db_session,
+        workspace_id=workspace_data["id"],
+        user_id=admin["id"],
+        role="admin",
+    )
+
+    workspace = db_session.get(
+        Workspace,
+        workspace_data["id"],
+    )
+
+    assert workspace is not None
+
+    # Simulate corrupted ownership data.
+    workspace.owner_id = replacement["id"]
+    db_session.commit()
+
+    response = test_client.post(
+        f"/api/v1/workspaces/{workspace_data['id']}/projects",
+        headers=auth_headers(admin_token),
+        json={
+            "name": "Unauthorized Project",
+            "description": "This project must not be created.",
+        },
+    )
+
+    assert response.status_code == 403
+    assert (
+        response.json()["detail"]
+        == "Workspace ownership configuration is inconsistent."
+    )
