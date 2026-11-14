@@ -391,17 +391,27 @@ def test_workspace_owner_cannot_be_removed(db_session: Session) -> None:
         db_session,
         "owner-protected-remove@example.com",
     )
-    member, _ = add_test_member(
+    admin, _ = add_test_member(
         db_session,
         workspace.id,
-        "member-owner-remove@example.com",
+        "admin-owner-remove@example.com",
     )
+
+    admin_membership = get_membership(
+        db_session,
+        workspace.id,
+        admin.id,
+    )
+    assert admin_membership is not None
+
+    admin_membership.role = "admin"
+    db_session.flush()
 
     with pytest.raises(WorkspaceOwnerModificationError):
         remove_workspace_member(
             db_session,
             workspace_id=workspace.id,
-            actor_id=member.id,
+            actor_id=admin.id,
             target_user_id=owner.id,
         )
 

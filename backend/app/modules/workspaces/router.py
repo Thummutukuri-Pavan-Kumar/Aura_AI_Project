@@ -52,7 +52,6 @@ def create_workspace_endpoint(
     db: Annotated[Session, Depends(get_db)],
 ) -> WorkspaceResponse:
     """Create a workspace for the authenticated user."""
-
     return create_workspace(
         db,
         name=payload.name,
@@ -68,7 +67,6 @@ def list_workspaces_endpoint(
     offset: int = Query(default=0, ge=0),
 ) -> WorkspaceListResponse:
     """List workspaces accessible to the authenticated user."""
-
     workspaces, total = list_user_workspaces(
         db,
         user_id=current_user.id,
@@ -91,7 +89,6 @@ def get_workspace_endpoint(
     db: Annotated[Session, Depends(get_db)],
 ) -> WorkspaceResponse:
     """Retrieve a workspace after verifying membership."""
-
     workspace = get_workspace(db, workspace_id=workspace_id)
     if workspace is None:
         raise HTTPException(
@@ -114,15 +111,24 @@ def update_workspace_endpoint(
     ],
     db: Annotated[Session, Depends(get_db)],
 ) -> WorkspaceResponse:
-    """Update a workspace as its owner or an admin."""
-
-    workspace = get_workspace(db, workspace_id=workspace_id)
-    if workspace is None:
+    """Update workspace information as its owner or an admin."""
+    try:
+        return update_workspace(
+            db,
+            workspace_id=workspace_id,
+            actor_id=membership.user_id,
+            name=payload.name,
+        )
+    except WorkspaceMemberNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Workspace not found.",
-        )
-    return update_workspace(db, workspace=workspace, name=payload.name)
+            detail=str(exc),
+        ) from exc
+    except WorkspaceMemberPermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from exc
 
 
 @router.post(
@@ -140,7 +146,6 @@ def add_workspace_member_endpoint(
     db: Annotated[Session, Depends(get_db)],
 ) -> WorkspaceMemberResponse:
     """Add an existing active user as a workspace member."""
-
     try:
         member = add_workspace_member(
             db,
@@ -192,14 +197,14 @@ def list_workspace_members_endpoint(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ) -> WorkspaceMemberListResponse:
-    """List workspace members with pagination after verifying membership."""
-
+    """List workspace members after verifying membership."""
     members, total = list_workspace_members(
         db,
         workspace_id=workspace_id,
         limit=limit,
         offset=offset,
     )
+
     items = [
         WorkspaceMemberResponse(
             id=member.id,
@@ -210,6 +215,7 @@ def list_workspace_members_endpoint(
         )
         for member in members
     ]
+
     return WorkspaceMemberListResponse(items=items, total=total)
 
 
@@ -227,8 +233,7 @@ def update_workspace_member_role_endpoint(
     ],
     db: Annotated[Session, Depends(get_db)],
 ) -> WorkspaceMemberResponse:
-    """Update a workspace member's role as the workspace owner."""
-
+    """Update a member's role as the workspace owner."""
     try:
         member = update_workspace_member_role(
             db,
@@ -281,7 +286,6 @@ def remove_workspace_member_endpoint(
     db: Annotated[Session, Depends(get_db)],
 ) -> Response:
     """Remove a workspace member with role-based authorization."""
-
     try:
         remove_workspace_member(
             db,
