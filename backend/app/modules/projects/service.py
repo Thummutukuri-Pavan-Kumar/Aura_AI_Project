@@ -1,0 +1,322 @@
+import logging
+from uuid import UUID
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.modules.projects.models import Project
+from app.modules.workspaces.models import Workspace, WorkspaceMember
+
+logger = logging.getLogger(__name__)
+
+
+class ProjectWorkspaceNotFoundError(Exception):
+    """Raised when a workspace does not exist or is inaccessible."""
+
+
+class ProjectNotFoundError(Exception):
+    """Raised when a project does not exist in the requested workspace."""
+
+
+class ProjectPermissionError(Exception):
+    """Raised when the actor lacks permission to manage projects."""
+
+
+class ProjectAlreadyExistsError(Exception):
+    """Raised when a workspace already has a project with that name."""
+
+
+class ProjectArchivedError(Exception):
+    """Raised when attempting to update an archived project."""
+
+
+def _lock_workspace(db: Session, workspace_id: UUID) -> Workspace:
+    """Lock a workspace while performing a project mutation."""
+
+    workspace = db.scalar(
+        select(Workspace).where(Workspace.id == workspace_id).with_for_update()
+    )
+
+    if workspace is None:
+        raise ProjectWorkspaceNotFoundError("Workspace not found.")
+
+    return workspace
+
+
+def _get_membership(
+    db: Session,
+    workspace_id: UUID,
+    user_id: UUID,
+) -> WorkspaceMember:
+    """Load the actor's membership in a workspace."""
+
+    membership = db.scalar(
+        select(WorkspaceMember).where(
+            WorkspaceMember.workspace_id == workspace_id,
+            WorkspaceMember.user_id == user_id,
+        )
+    )
+
+    if membership is None:
+        raise ProjectWorkspaceNotFoundError("Workspace not found.")
+
+    return membership
+
+
+def _require_manager(
+    db: Session,
+    workspace_id: UUID,
+    user_id: UUID,
+) -> WorkspaceMember:
+    """Require workspace owner or admin permissions."""
+
+    membership = _get_membership(db, workspace_id, user_id)
+
+    if membership.role not in {"owner", "admin"}:
+        raise ProjectPermissionError(
+            "Only workspace owners and admins can manage projects."
+        )
+
+    return membership
+
+
+def _get_project(
+    db: Session,
+    workspace_id: UUID,
+    project_id: UUID,
+    *,
+    lock: bool = False,
+) -> Project:
+    """Retrieve a project strictly within its workspace."""
+
+    statement = select(Project).where(
+        Project.id == project_id,
+        Project.workspace_id == workspace_id,
+    )
+
+    if lock:
+        statement = statement.with_for_update()
+
+    project = db.scalar(statement)
+
+    if project is None:
+        raise ProjectNotFoundError("Project not found.")
+
+    return project
+
+
+def _is_duplicate_name_error(exc: IntegrityError) -> bool:
+    """Identify the project workspace/name unique constraint violation."""
+
+    original = getattr(exc, "orig", None)
+    diagnostic = getattr(original, "diag", None)
+    constraint_name = getattr(diagnostic, "constraint_name", None)
+
+    return constraint_name == "uq_project_workspace_name"
+
+
+def create_project(
+    db: Session,
+    *,
+    workspace_id: UUID,
+    actor_id: UUID,
+    name: str,
+    description: str | None,
+) -> Project:
+    """Create a project after verifying workspace permissions."""
+
+    try:
+        _lock_workspace(db, workspace_id)
+        _require_manager(db, workspace_id, actor_id)
+
+        project = Project(
+            workspace_id=workspace_id,
+            name=name,
+            description=description,
+            created_by=actor_id,
+        )
+
+        db.add(project)
+        db.flush()
+        db.commit()
+        db.refresh(project)
+
+        logger.info(
+            "Project created: workspace_id=%s project_id=%s actor_id=%s",
+            workspace_id,
+            project.id,
+            actor_id,
+        )
+
+        return project
+
+    except IntegrityError as exc:
+        db.rollback()
+
+        if _is_duplicate_name_error(exc):
+            raise ProjectAlreadyExistsError(
+                "A project with this name already exists in the workspace."
+            ) from exc
+
+        logger.exception("Database integrity error while creating project.")
+        raise
+
+    except Exception:
+        db.rollback()
+        logger.exception(
+            "Project creation failed: workspace_id=%s actor_id=%s",
+            workspace_id,
+            actor_id,
+        )
+        raise
+
+
+def list_projects(
+    db: Session,
+    *,
+    workspace_id: UUID,
+    actor_id: UUID,
+    limit: int,
+    offset: int,
+    include_archived: bool = False,
+) -> tuple[list[Project], int]:
+    """List projects accessible to a workspace member."""
+
+    _get_membership(db, workspace_id, actor_id)
+
+    filters = [Project.workspace_id == workspace_id]
+
+    if not include_archived:
+        filters.append(Project.is_archived.is_(False))
+
+    total = db.scalar(select(func.count(Project.id)).where(*filters)) or 0
+
+    projects = list(
+        db.scalars(
+            select(Project)
+            .where(*filters)
+            .order_by(Project.created_at.desc(), Project.id)
+            .limit(limit)
+            .offset(offset)
+        ).all()
+    )
+
+    return projects, total
+
+
+def get_project(
+    db: Session,
+    *,
+    workspace_id: UUID,
+    project_id: UUID,
+    actor_id: UUID,
+) -> Project:
+    """Retrieve a project after verifying workspace membership."""
+
+    _get_membership(db, workspace_id, actor_id)
+    return _get_project(db, workspace_id, project_id)
+
+
+def update_project(
+    db: Session,
+    *,
+    workspace_id: UUID,
+    project_id: UUID,
+    actor_id: UUID,
+    changes: dict[str, str | None],
+) -> Project:
+    """Update project details as a workspace owner or admin."""
+
+    try:
+        _lock_workspace(db, workspace_id)
+        _require_manager(db, workspace_id, actor_id)
+
+        project = _get_project(
+            db,
+            workspace_id,
+            project_id,
+            lock=True,
+        )
+        if project.is_archived:
+            raise ProjectArchivedError("Archived projects cannot be updated.")
+
+        for field, value in changes.items():
+            setattr(project, field, value)
+
+        db.flush()
+        db.commit()
+        db.refresh(project)
+
+        logger.info(
+            "Project updated: workspace_id=%s project_id=%s actor_id=%s",
+            workspace_id,
+            project_id,
+            actor_id,
+        )
+
+        return project
+
+    except IntegrityError as exc:
+        db.rollback()
+
+        if _is_duplicate_name_error(exc):
+            raise ProjectAlreadyExistsError(
+                "A project with this name already exists in the workspace."
+            ) from exc
+
+        logger.exception("Database integrity error while updating project.")
+        raise
+
+    except Exception:
+        db.rollback()
+        logger.exception(
+            "Project update failed: workspace_id=%s project_id=%s",
+            workspace_id,
+            project_id,
+        )
+        raise
+
+
+def archive_project(
+    db: Session,
+    *,
+    workspace_id: UUID,
+    project_id: UUID,
+    actor_id: UUID,
+) -> Project:
+    """Archive a project as a workspace owner or admin."""
+
+    try:
+        _lock_workspace(db, workspace_id)
+        _require_manager(db, workspace_id, actor_id)
+
+        project = _get_project(
+            db,
+            workspace_id,
+            project_id,
+            lock=True,
+        )
+
+        project.is_archived = True
+
+        db.commit()
+        db.refresh(project)
+
+        logger.info(
+            "Project archived: workspace_id=%s project_id=%s actor_id=%s",
+            workspace_id,
+            project_id,
+            actor_id,
+        )
+
+        return project
+
+    except Exception:
+        db.rollback()
+        logger.exception(
+            "Project archival failed: workspace_id=%s project_id=%s",
+            workspace_id,
+            project_id,
+        )
+        raise
