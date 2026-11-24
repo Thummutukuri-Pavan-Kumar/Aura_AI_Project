@@ -1,3 +1,4 @@
+
 from functools import lru_cache
 from pathlib import Path
 
@@ -41,6 +42,34 @@ class Settings(BaseSettings):
         default=15,
         gt=0,
         le=60,
+    )
+
+    # LLM provider configuration
+    llm_provider: str = Field(
+        default="openai",
+        description="Active LLM provider",
+    )
+
+    openai_api_key: str = Field(
+        default="",
+        description="OpenAI API key",
+        repr=False,
+    )
+
+    openai_model: str = Field(
+        default="gpt-6.2-sol",
+        description="Default OpenAI model",
+    )
+
+    llm_timeout_seconds: float = Field(
+        default=60.0,
+        gt=0,
+        le=300,
+    )
+
+    llm_max_output_tokens: int = Field(
+        default=1024,
+        gt=0,
     )
 
     model_config = SettingsConfigDict(

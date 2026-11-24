@@ -1,3 +1,4 @@
+
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
@@ -107,3 +108,26 @@ class MessageListResponse(BaseModel):
 
     items: list[MessageResponse]
     total: int
+
+
+class ChatMessageCreateRequest(BaseModel):
+    """Validate a new user message submitted for AI generation."""
+
+    content: str = Field(min_length=1, max_length=20_000)
+
+    @field_validator("content")
+    @classmethod
+    def normalize_content(cls, value: str) -> str:
+        normalized = value.strip()
+
+        if not normalized:
+            raise ValueError("Message content cannot be blank.")
+
+        return normalized
+
+
+class ChatResponse(BaseModel):
+    """Represent one completed user-assistant chat turn."""
+
+    user_message: MessageResponse
+    assistant_message: MessageResponse

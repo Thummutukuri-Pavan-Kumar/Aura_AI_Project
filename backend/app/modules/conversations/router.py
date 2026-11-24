@@ -1,13 +1,31 @@
+
+import logging
 from typing import Annotated
 from uuid import UUID
 
+import anyio
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
+from app.llm.base import LLMProvider
+from app.llm.dependencies import get_llm_provider
+from app.llm.exceptions import (
+    LLMAuthenticationError,
+    LLMConfigurationError,
+    LLMConnectionError,
+    LLMEmptyResponseError,
+    LLMError,
+    LLMProviderError,
+    LLMProviderRequestError,
+    LLMRateLimitError,
+    LLMTimeoutError,
+)
 from app.modules.auth.dependencies import get_current_user
-from app.modules.conversations import service
+from app.modules.conversations import chat_service, service
 from app.modules.conversations.schemas import (
+    ChatMessageCreateRequest,
+    ChatResponse,
     ConversationCreateRequest,
     ConversationListResponse,
     ConversationResponse,
@@ -17,6 +35,8 @@ from app.modules.conversations.schemas import (
 from app.modules.users.models import User
 from app.modules.workspaces.dependencies import get_workspace_membership
 from app.modules.workspaces.models import WorkspaceMember
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/workspaces/{workspace_id}/conversations",
@@ -46,6 +66,48 @@ def _raise_conversation_http_exception(exc: Exception) -> None:
         ) from exc
 
     raise exc
+
+
+def _raise_chat_http_exception(exc: LLMError) -> None:
+    """Translate provider failures into safe client-facing HTTP errors."""
+
+    if isinstance(exc, LLMTimeoutError):
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="The AI service did not respond in time. Please retry.",
+        ) from exc
+
+    if isinstance(exc, LLMRateLimitError):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The AI service is temporarily busy. Please retry later.",
+        ) from exc
+
+    if isinstance(exc, LLMConfigurationError):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The AI service is not configured.",
+        ) from exc
+
+    if isinstance(
+        exc,
+        (
+            LLMAuthenticationError,
+            LLMConnectionError,
+            LLMProviderRequestError,
+            LLMProviderError,
+            LLMEmptyResponseError,
+        ),
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="The AI service could not complete your request.",
+        ) from exc
+
+    raise HTTPException(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        detail="An AI generation error occurred.",
+    ) from exc
 
 
 @router.post(
@@ -106,10 +168,7 @@ def list_conversations(
             include_archived=include_archived,
         )
 
-        return ConversationListResponse(
-            items=items,
-            total=total,
-        )
+        return ConversationListResponse(items=items, total=total)
 
     except Exception as exc:
         _raise_conversation_http_exception(exc)
@@ -171,13 +230,81 @@ def list_messages(
             offset=offset,
         )
 
-        return MessageListResponse(
-            items=items,
-            total=total,
-        )
+        return MessageListResponse(items=items, total=total)
 
     except Exception as exc:
         _raise_conversation_http_exception(exc)
+
+
+@router.post(
+    "/{conversation_id}/messages",
+    response_model=ChatResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def send_message(
+    workspace_id: UUID,
+    conversation_id: UUID,
+    payload: ChatMessageCreateRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    _membership: Annotated[
+        WorkspaceMember,
+        Depends(get_workspace_membership),
+    ],
+    db: Annotated[Session, Depends(get_db)],
+    provider: Annotated[LLMProvider, Depends(get_llm_provider)],
+) -> ChatResponse:
+    """Persist a user message and generate an assistant response."""
+
+    try:
+        user_message, llm_request = chat_service.prepare_chat(
+            db,
+            workspace_id=workspace_id,
+            conversation_id=conversation_id,
+            actor_id=current_user.id,
+            content=payload.content,
+        )
+
+        # The synchronous route runs in FastAPI's worker thread.
+        # AnyIO bridges the async provider call to the event loop without
+        # moving this SQLAlchemy Session to another thread.
+        response = anyio.from_thread.run(
+            provider.generate,
+            llm_request,
+        )
+
+        assistant_message = chat_service.complete_chat(
+            db,
+            workspace_id=workspace_id,
+            conversation_id=conversation_id,
+            actor_id=current_user.id,
+            response=response,
+        )
+
+        return ChatResponse(
+            user_message=user_message,
+            assistant_message=assistant_message,
+        )
+
+    except chat_service.ConversationArchivedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+    except (
+        service.ConversationWorkspaceNotFoundError,
+        service.ConversationNotFoundError,
+        service.ConversationPermissionError,
+    ) as exc:
+        _raise_conversation_http_exception(exc)
+
+    except LLMError as exc:
+        logger.exception(
+            "Chat generation failed: workspace_id=%s conversation_id=%s",
+            workspace_id,
+            conversation_id,
+        )
+        _raise_chat_http_exception(exc)
 
 
 @router.patch(

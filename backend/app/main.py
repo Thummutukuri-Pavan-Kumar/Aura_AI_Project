@@ -1,3 +1,4 @@
+
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -15,6 +16,7 @@ from app.core.exceptions import (
 )
 from app.core.logging import configure_logging
 from app.database.session import dispose_database, initialize_database
+from app.llm.factory import create_llm_provider
 from app.modules.auth.router import router as auth_router
 from app.modules.conversations.router import router as conversations_router
 from app.modules.metadata.router import router as metadata_router
@@ -32,16 +34,40 @@ def create_app(*, initialize_db: bool = True) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-        """Manage application lifecycle."""
+        """Manage database and LLM provider lifecycles."""
 
         logger.info("Starting %s", settings.app_name)
-
-        if initialize_db:
-            initialize_database()
+        application.state.llm_provider = None
 
         try:
+            if initialize_db:
+                initialize_database()
+
+            if settings.openai_api_key.strip():
+                application.state.llm_provider = create_llm_provider()
+                logger.info(
+                    "LLM provider initialized: %s",
+                    settings.llm_provider,
+                )
+            else:
+                logger.warning(
+                    "LLM provider is not configured; chat endpoints "
+                    "will be unavailable."
+                )
+
             yield
+
         finally:
+            provider = application.state.llm_provider
+
+            if provider is not None:
+                try:
+                    await provider.close()
+                except Exception:
+                    logger.exception("Failed to close the LLM provider.")
+                finally:
+                    application.state.llm_provider = None
+
             if initialize_db:
                 dispose_database()
 
