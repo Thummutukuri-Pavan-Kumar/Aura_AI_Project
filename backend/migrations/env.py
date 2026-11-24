@@ -1,25 +1,54 @@
+
 from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool
+from sqlalchemy.engine import make_url
 
 from app.core.config import settings
 from app.database import models  # noqa: F401
 from app.database.base import Base
-
-# Import models here as they are created.
-# This ensures their tables are registered in Base.metadata.
 
 config = context.config
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# Use the application database URL without storing credentials
-# in alembic.ini.
+
+def get_database_url() -> str:
+    """Select the migration database explicitly."""
+
+    arguments = context.get_x_argument(as_dictionary=True)
+    database_target = arguments.get("database", "development")
+
+    if database_target == "development":
+        return settings.database_url
+
+    if database_target == "test":
+        test_database_url = settings.test_database_url
+
+        if not test_database_url:
+            raise RuntimeError("TEST_DATABASE_URL is not configured.")
+
+        database_name = make_url(test_database_url).database
+
+        if database_name != "aura_ai_test":
+            raise RuntimeError(
+                "Test migrations must target the dedicated aura_ai_test database."
+            )
+
+        return test_database_url
+
+    raise ValueError(
+        "Invalid migration target. Use database=development or database=test."
+    )
+
+
+database_url = get_database_url()
+
 config.set_main_option(
     "sqlalchemy.url",
-    settings.database_url.replace("%", "%%"),
+    database_url.replace("%", "%%"),
 )
 
 target_metadata = Base.metadata
@@ -28,10 +57,8 @@ target_metadata = Base.metadata
 def run_migrations_offline() -> None:
     """Run migrations without creating a database connection."""
 
-    url = settings.database_url
-
     context.configure(
-        url=url,
+        url=database_url,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
