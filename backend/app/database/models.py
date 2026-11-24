@@ -1,12 +1,14 @@
+
 from datetime import datetime
 
 from sqlalchemy import DateTime, Integer, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database.base import Base
+from app.modules.users.models import User
+from app.modules.conversations.models import Conversation, Message
 from app.modules.projects.models import Project
 from app.modules.tasks.models import Task
-from app.modules.users.models import User
 from app.modules.workspaces.models import Workspace, WorkspaceMember
 
 
@@ -45,4 +47,6 @@ __all__ = [
     "WorkspaceMember",
     "Project",
     "Task",
+    "Conversation",
+    "Message",
 ]
