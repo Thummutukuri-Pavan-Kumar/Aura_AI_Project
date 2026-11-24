@@ -1,3 +1,4 @@
+
 import logging
 from uuid import UUID
 
@@ -209,7 +210,7 @@ def list_messages(
     limit: int,
     offset: int,
 ) -> tuple[list[Message], int]:
-    """Return chronological message history for a visible conversation."""
+    """Return messages in their database-generated insertion order."""
 
     _require_membership(
         db,
@@ -239,10 +240,7 @@ def list_messages(
         db.scalars(
             select(Message)
             .where(*filters)
-            .order_by(
-                Message.created_at,
-                Message.id,
-            )
+            .order_by(Message.message_number)
             .limit(limit)
             .offset(offset)
         ).all()

@@ -4,14 +4,17 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Identity,
     Index,
     Integer,
     String,
     Text,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -106,7 +109,7 @@ class Conversation(Base):
         back_populates="conversation",
         cascade="all, delete-orphan",
         passive_deletes=True,
-        order_by="Message.created_at, Message.id",
+        order_by="Message.message_number",
     )
 
 
@@ -132,11 +135,14 @@ class Message(Base):
             "role != 'tool' OR tool_name IS NOT NULL",
             name="ck_message_tool_name_required",
         ),
+        UniqueConstraint(
+            "message_number",
+            name="uq_messages_message_number",
+        ),
         Index(
-            "ix_messages_conversation_created",
+            "ix_messages_conversation_number",
             "conversation_id",
-            "created_at",
-            "id",
+            "message_number",
         ),
     )
 
@@ -147,6 +153,12 @@ class Message(Base):
 
     conversation_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("conversations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+
+    message_number: Mapped[int] = mapped_column(
+        BigInteger,
+        Identity(always=True),
         nullable=False,
     )
 
