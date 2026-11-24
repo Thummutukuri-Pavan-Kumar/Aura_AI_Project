@@ -16,6 +16,7 @@ from app.core.exceptions import (
 from app.core.logging import configure_logging
 from app.database.session import dispose_database, initialize_database
 from app.modules.auth.router import router as auth_router
+from app.modules.conversations.router import router as conversations_router
 from app.modules.metadata.router import router as metadata_router
 from app.modules.projects.router import router as projects_router
 from app.modules.tasks.router import router as tasks_router
@@ -58,10 +59,12 @@ def create_app(*, initialize_db: bool = True) -> FastAPI:
         IntegrityError,
         integrity_error_handler,
     )
+
     application.add_exception_handler(
         OperationalError,
         operational_error_handler,
     )
+
     application.add_exception_handler(
         SQLAlchemyError,
         database_error_handler,
@@ -71,28 +74,39 @@ def create_app(*, initialize_db: bool = True) -> FastAPI:
         health_router,
         prefix=settings.api_v1_prefix,
     )
+
     application.include_router(
         database_health_router,
         prefix=settings.api_v1_prefix,
     )
+
     application.include_router(
         auth_router,
         prefix=settings.api_v1_prefix,
     )
+
     application.include_router(
         metadata_router,
         prefix=settings.api_v1_prefix,
     )
+
     application.include_router(
         workspaces_router,
         prefix=settings.api_v1_prefix,
     )
+
     application.include_router(
         projects_router,
         prefix=settings.api_v1_prefix,
     )
+
     application.include_router(
         tasks_router,
+        prefix=settings.api_v1_prefix,
+    )
+
+    application.include_router(
+        conversations_router,
         prefix=settings.api_v1_prefix,
     )
 
