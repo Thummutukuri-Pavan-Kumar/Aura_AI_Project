@@ -23,6 +23,10 @@ from app.llm.exceptions import (
 )
 from app.modules.auth.dependencies import get_current_user
 from app.modules.conversations import chat_service, service
+from app.modules.conversations.locking import (
+    ChatTurnInProgressError,
+    acquire_conversation_turn_lock,
+)
 from app.modules.conversations.schemas import (
     ChatMessageCreateRequest,
     ChatResponse,
@@ -256,34 +260,49 @@ def send_message(
     """Persist a user message and generate an assistant response."""
 
     try:
-        user_message, llm_request = chat_service.prepare_chat(
-            db,
-            workspace_id=workspace_id,
-            conversation_id=conversation_id,
-            actor_id=current_user.id,
-            content=payload.content,
-        )
+        # The lock is held across preparation, generation and persistence.
+        # The context manager guarantees release on success or failure.
+        with acquire_conversation_turn_lock(
+            db.get_bind(),
+            conversation_id,
+        ):
+            user_message, llm_request = chat_service.prepare_chat(
+                db,
+                workspace_id=workspace_id,
+                conversation_id=conversation_id,
+                actor_id=current_user.id,
+                content=payload.content,
+            )
 
-        # The synchronous route runs in FastAPI's worker thread.
-        # AnyIO bridges the async provider call to the event loop without
-        # moving this SQLAlchemy Session to another thread.
-        response = anyio.from_thread.run(
-            provider.generate,
-            llm_request,
-        )
+            # The synchronous route runs in FastAPI's worker thread.
+            # AnyIO bridges the async provider call without moving the
+            # SQLAlchemy Session to another thread.
+            response = anyio.from_thread.run(
+                provider.generate,
+                llm_request,
+            )
 
-        assistant_message = chat_service.complete_chat(
-            db,
-            workspace_id=workspace_id,
-            conversation_id=conversation_id,
-            actor_id=current_user.id,
-            response=response,
-        )
+            assistant_message = chat_service.complete_chat(
+                db,
+                workspace_id=workspace_id,
+                conversation_id=conversation_id,
+                actor_id=current_user.id,
+                response=response,
+            )
 
         return ChatResponse(
             user_message=user_message,
             assistant_message=assistant_message,
         )
+
+    except ChatTurnInProgressError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "This conversation is currently processing another "
+                "message. Please retry shortly."
+            ),
+        ) from exc
 
     except chat_service.ConversationArchivedError as exc:
         raise HTTPException(
