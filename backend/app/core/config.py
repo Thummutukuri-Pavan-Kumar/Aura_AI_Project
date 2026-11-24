@@ -72,6 +72,23 @@ class Settings(BaseSettings):
         gt=0,
     )
 
+    # LLM context management
+    llm_max_input_tokens: int = Field(
+        default=12_000,
+        gt=0,
+    )
+
+    llm_tokenizer_encoding: str = Field(
+        default="o200k_base",
+        min_length=1,
+    )
+
+    llm_token_safety_margin: float = Field(
+        default=0.10,
+        ge=0,
+        lt=0.5,
+    )
+
     model_config = SettingsConfigDict(
         env_file=BACKEND_ROOT / ".env",
         env_file_encoding="utf-8",

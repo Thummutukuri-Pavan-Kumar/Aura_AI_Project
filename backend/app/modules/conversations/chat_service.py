@@ -5,13 +5,15 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
+from app.llm.context import build_bounded_context
 from app.llm.schemas import LLMMessage, LLMRequest, LLMResponse
 from app.modules.conversations import service as conversation_service
 from app.modules.conversations.models import Conversation, Message
 
 logger = logging.getLogger(__name__)
 
-CHAT_HISTORY_LIMIT = 20
+CHAT_HISTORY_FETCH_LIMIT = 200
 
 CHAT_INSTRUCTIONS = (
     "You are AURA AI, a helpful and reliable personal AI assistant. "
@@ -34,7 +36,6 @@ def _get_locked_conversation(
 ) -> Conversation:
     """Authorize the actor and lock the requested conversation row."""
 
-    # Reuse the established workspace and privacy authorization policy.
     conversation_service.get_conversation(
         db,
         workspace_id=workspace_id,
@@ -56,7 +57,6 @@ def _get_locked_conversation(
             "Conversation not found."
         )
 
-    # Recheck authorization after obtaining the conversation lock.
     conversation_service.get_conversation(
         db,
         workspace_id=workspace_id,
@@ -80,11 +80,13 @@ def prepare_chat(
     actor_id: UUID,
     content: str,
 ) -> tuple[Message, LLMRequest]:
-    """Persist the user message and prepare bounded model context.
+    """Validate context, persist the user message and prepare model input.
 
-    The user message is committed before the external provider is called.
-    This deliberately prevents an LLM network request from holding a
-    database transaction open.
+    Context construction happens before persistence. An oversized message
+    therefore cannot create a database message or update the conversation.
+
+    The accepted user message is committed before the external provider
+    is called, so an LLM network request never holds a DB transaction open.
     """
 
     try:
@@ -100,7 +102,7 @@ def prepare_chat(
                 select(Message)
                 .where(Message.conversation_id == conversation_id)
                 .order_by(Message.message_number.desc())
-                .limit(CHAT_HISTORY_LIMIT)
+                .limit(CHAT_HISTORY_FETCH_LIMIT)
             ).all()
         )
 
@@ -114,6 +116,26 @@ def prepare_chat(
             for message in previous_messages
             if message.role in {"user", "assistant"}
         ]
+
+        current_message = LLMMessage(
+            role="user",
+            content=content,
+        )
+
+        candidate_messages = [*history, current_message]
+
+        bounded_messages = build_bounded_context(
+            candidate_messages,
+            instructions=CHAT_INSTRUCTIONS,
+            max_input_tokens=settings.llm_max_input_tokens,
+            safety_margin=settings.llm_token_safety_margin,
+            encoding_name=settings.llm_tokenizer_encoding,
+        )
+
+        request = LLMRequest(
+            messages=bounded_messages,
+            instructions=CHAT_INSTRUCTIONS,
+        )
 
         user_message = Message(
             conversation_id=conversation_id,
@@ -134,22 +156,12 @@ def prepare_chat(
         db.commit()
         db.refresh(user_message)
 
-        history.append(
-            LLMMessage(
-                role="user",
-                content=user_message.content,
-            )
-        )
-
-        request = LLMRequest(
-            messages=history,
-            instructions=CHAT_INSTRUCTIONS,
-        )
-
         logger.info(
-            "User message persisted: conversation_id=%s message_id=%s",
+            "User message persisted: conversation_id=%s message_id=%s "
+            "context_messages=%s",
             conversation_id,
             user_message.id,
+            len(bounded_messages),
         )
 
         return user_message, request

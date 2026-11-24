@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.llm.dependencies import get_llm_provider
 from app.llm.exceptions import LLMTimeoutError
 from app.llm.schemas import LLMRequest, LLMResponse
@@ -465,3 +466,120 @@ def test_chat_rejects_empty_content(
 
     assert response.status_code == 422
     assert provider.requests == []
+def test_oversized_message_returns_413_without_persisting(
+    test_client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _, token = register_and_login(
+        test_client,
+        email="chat-oversized@example.com",
+    )
+    workspace = create_workspace(test_client, token)
+    conversation = create_conversation(
+        test_client,
+        token,
+        workspace["id"],
+    )
+
+    provider = FakeLLMProvider()
+    install_fake_provider(test_client, provider)
+
+    monkeypatch.setattr(settings, "llm_max_input_tokens", 100)
+    monkeypatch.setattr(settings, "llm_token_safety_margin", 0.0)
+
+    response = test_client.post(
+        chat_url(workspace["id"], conversation["id"]),
+        json={"content": "AURA " * 2_000},
+        headers=auth_headers(token),
+    )
+
+    assert response.status_code == 413
+    assert provider.requests == []
+
+    messages = list(
+        db_session.scalars(
+            select(Message).where(
+                Message.conversation_id == conversation["id"],
+            )
+        ).all()
+    )
+
+    assert messages == []
+
+
+def test_chat_trims_old_history_to_fit_input_budget(
+    test_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _, token = register_and_login(
+        test_client,
+        email="chat-token-trimming@example.com",
+    )
+    workspace = create_workspace(test_client, token)
+    conversation = create_conversation(
+        test_client,
+        token,
+        workspace["id"],
+    )
+
+    provider = FakeLLMProvider()
+    install_fake_provider(test_client, provider)
+
+    url = chat_url(workspace["id"], conversation["id"])
+    headers = auth_headers(token)
+
+    first_response = test_client.post(
+        url,
+        json={"content": "Old question " * 100},
+        headers=headers,
+    )
+    assert first_response.status_code == 201, first_response.text
+
+    second_response = test_client.post(
+        url,
+        json={"content": "Current question"},
+        headers=headers,
+    )
+    assert second_response.status_code == 201, second_response.text
+
+    # Restrict the next request to a budget that accommodates the
+    # current user message and instructions but not the old turn.
+    from app.llm.context import estimate_request_tokens
+    from app.llm.schemas import LLMMessage
+    from app.modules.conversations.chat_service import CHAT_INSTRUCTIONS
+
+    current_message = LLMMessage(
+        role="user",
+        content="Final question",
+    )
+
+    current_only_tokens = estimate_request_tokens(
+        [current_message],
+        instructions=CHAT_INSTRUCTIONS,
+        encoding_name=settings.llm_tokenizer_encoding,
+    )
+
+    monkeypatch.setattr(
+        settings,
+        "llm_max_input_tokens",
+        current_only_tokens + 5,
+    )
+    monkeypatch.setattr(settings, "llm_token_safety_margin", 0.0)
+
+    third_response = test_client.post(
+        url,
+        json={"content": "Final question"},
+        headers=headers,
+    )
+
+    assert third_response.status_code == 201, third_response.text
+
+    third_request = provider.requests[2]
+
+    assert [
+        (message.role, message.content)
+        for message in third_request.messages
+    ] == [
+        ("user", "Final question"),
+    ]

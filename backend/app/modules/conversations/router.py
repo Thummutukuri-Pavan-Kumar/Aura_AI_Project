@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.database.session import get_db
 from app.llm.base import LLMProvider
+from app.llm.context import ContextWindowExceededError
 from app.llm.dependencies import get_llm_provider
 from app.llm.exceptions import (
     LLMAuthenticationError,
@@ -260,8 +261,6 @@ def send_message(
     """Persist a user message and generate an assistant response."""
 
     try:
-        # The lock is held across preparation, generation and persistence.
-        # The context manager guarantees release on success or failure.
         with acquire_conversation_turn_lock(
             db.get_bind(),
             conversation_id,
@@ -274,9 +273,6 @@ def send_message(
                 content=payload.content,
             )
 
-            # The synchronous route runs in FastAPI's worker thread.
-            # AnyIO bridges the async provider call without moving the
-            # SQLAlchemy Session to another thread.
             response = anyio.from_thread.run(
                 provider.generate,
                 llm_request,
@@ -302,6 +298,12 @@ def send_message(
                 "This conversation is currently processing another "
                 "message. Please retry shortly."
             ),
+        ) from exc
+
+    except ContextWindowExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=str(exc),
         ) from exc
 
     except chat_service.ConversationArchivedError as exc:
