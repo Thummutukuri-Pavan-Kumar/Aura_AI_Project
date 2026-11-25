@@ -1,4 +1,3 @@
-
 from datetime import datetime
 
 from sqlalchemy import DateTime, Integer, String, func
@@ -6,6 +5,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database.base import Base
 from app.modules.conversations.models import Conversation, Message
+from app.modules.documents.models import Document, DocumentChunk
 from app.modules.projects.models import Project
 from app.modules.tasks.models import Task
 from app.modules.users.models import User
@@ -49,4 +49,6 @@ __all__ = [
     "Task",
     "Conversation",
     "Message",
+    "Document",
+    "DocumentChunk",
 ]

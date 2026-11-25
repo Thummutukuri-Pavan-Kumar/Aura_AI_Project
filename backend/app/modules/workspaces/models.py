@@ -17,6 +17,7 @@ from app.database.base import Base
 
 if TYPE_CHECKING:
     from app.modules.conversations.models import Conversation
+    from app.modules.documents.models import Document
     from app.modules.projects.models import Project
     from app.modules.users.models import User
 
@@ -72,6 +73,12 @@ class Workspace(Base):
     )
 
     conversations: Mapped[list["Conversation"]] = relationship(
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+    documents: Mapped[list["Document"]] = relationship(
         back_populates="workspace",
         cascade="all, delete-orphan",
         passive_deletes=True,
