@@ -19,6 +19,7 @@ from app.database.session import dispose_database, initialize_database
 from app.llm.factory import create_llm_provider
 from app.modules.auth.router import router as auth_router
 from app.modules.conversations.router import router as conversations_router
+from app.modules.documents.router import router as documents_router
 from app.modules.metadata.router import router as metadata_router
 from app.modules.projects.router import router as projects_router
 from app.modules.tasks.router import router as tasks_router
@@ -133,6 +134,11 @@ def create_app(*, initialize_db: bool = True) -> FastAPI:
 
     application.include_router(
         conversations_router,
+        prefix=settings.api_v1_prefix,
+    )
+
+    application.include_router(
+        documents_router,
         prefix=settings.api_v1_prefix,
     )
 

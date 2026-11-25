@@ -55,7 +55,6 @@ class Settings(BaseSettings):
         description="OpenAI API key",
         repr=False,
     )
-
     openai_model: str = Field(
         default="gpt-6.2-sol",
         description="Default OpenAI model",
@@ -87,6 +86,19 @@ class Settings(BaseSettings):
         default=0.10,
         ge=0,
         lt=0.5,
+    )
+
+    # Document upload and storage configuration
+    document_storage_dir: Path = Field(
+        default=BACKEND_ROOT / "storage" / "documents",
+        description="Private directory used to store uploaded documents",
+        repr=False,
+    )
+
+    document_max_size_bytes: int = Field(
+        default=20 * 1024 * 1024,
+        gt=0,
+        description="Maximum permitted document upload size in bytes",
     )
 
     model_config = SettingsConfigDict(

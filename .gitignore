@@ -36,3 +36,5 @@ Thumbs.db
 
 # Logs
 *.log
+# Private user-uploaded documents
+/backend/storage/
