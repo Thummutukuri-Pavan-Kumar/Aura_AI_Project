@@ -6,6 +6,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.database.base import Base
 from app.modules.conversations.models import Conversation, Message
 from app.modules.documents.models import Document, DocumentChunk
+from app.modules.outbox.models import OutboxEvent
 from app.modules.projects.models import Project
 from app.modules.tasks.models import Task
 from app.modules.users.models import User
@@ -51,4 +52,5 @@ __all__ = [
     "Message",
     "Document",
     "DocumentChunk",
+    "OutboxEvent",
 ]

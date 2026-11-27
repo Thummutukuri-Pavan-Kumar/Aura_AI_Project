@@ -18,6 +18,7 @@ from app.modules.documents.storage import (
     restore_quarantined_document,
     store_document,
 )
+from app.modules.outbox.models import OutboxEvent
 
 logger = logging.getLogger(__name__)
 
@@ -172,10 +173,28 @@ async def upload_document(
             content_type=PDF_CONTENT_TYPE,
             file_size_bytes=stored_document.file_size_bytes,
             sha256=stored_document.sha256,
-            status="uploaded",
+            status="queued",
         )
 
         db.add(document)
+
+        # Generate the document UUID before creating its outbox event.
+        db.flush()
+
+        outbox_event = OutboxEvent(
+            event_type="document.process",
+            aggregate_type="document",
+            aggregate_id=document.id,
+            idempotency_key=f"document.process:{document.id}",
+            payload={
+                "document_id": str(document.id),
+                "workspace_id": str(workspace_id),
+            },
+        )
+
+        db.add(outbox_event)
+
+        # Both records are persisted in one database transaction.
         db.commit()
         committed = True
 

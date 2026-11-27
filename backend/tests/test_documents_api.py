@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.modules.documents.models import Document, DocumentChunk
+from app.modules.outbox.models import OutboxEvent
 from app.modules.users.models import User
 from app.modules.workspaces.models import WorkspaceMember
 
@@ -158,7 +159,7 @@ def test_authenticated_member_can_upload_pdf(
     assert data["original_filename"] == "research-paper.pdf"
     assert data["content_type"] == "application/pdf"
     assert data["file_size_bytes"] == len(pdf_content)
-    assert data["status"] == "uploaded"
+    assert data["status"] == "queued"
     assert data["chunk_count"] == 0
     assert data["sha256"]
 
@@ -166,6 +167,24 @@ def test_authenticated_member_can_upload_pdf(
 
     assert stored_document is not None
     assert str(stored_document.uploaded_by) == user["id"]
+    outbox_event = db_session.scalar(
+        select(OutboxEvent).where(
+            OutboxEvent.aggregate_id == stored_document.id,
+            OutboxEvent.event_type == "document.process",
+        )
+    )
+
+    assert outbox_event is not None
+    assert outbox_event.status == "pending"
+    assert outbox_event.attempts == 0
+    assert outbox_event.aggregate_type == "document"
+    assert outbox_event.idempotency_key == (
+        f"document.process:{stored_document.id}"
+    )
+    assert outbox_event.payload == {
+        "document_id": str(stored_document.id),
+        "workspace_id": workspace["id"],
+    }
 
     stored_file = document_storage / stored_document.storage_key
 
@@ -376,6 +395,15 @@ def test_duplicate_document_upload_returns_conflict(
 
     assert len(documents) == 1
     assert len(list(document_storage.glob("*.pdf"))) == 1
+    outbox_events = db_session.scalars(
+        select(OutboxEvent).where(
+            OutboxEvent.aggregate_type == "document",
+            OutboxEvent.aggregate_id == documents[0].id,
+        )
+    ).all()
+
+    assert len(outbox_events) == 1
+    assert outbox_events[0].event_type == "document.process"
 
 
 def test_same_document_can_be_uploaded_to_different_workspaces(
@@ -1002,3 +1030,49 @@ def test_database_failure_restores_quarantined_document(
 
     # No temporary quarantine file should remain after restoration.
     assert not list(document_storage.glob(".delete-*.tmp"))
+
+def test_upload_database_failure_rolls_back_document_and_outbox(
+    test_client: TestClient,
+    document_storage: Path,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from sqlalchemy.orm import Session as SQLAlchemySession
+
+    _, token = register_and_login(
+        test_client,
+        email="document-upload-rollback@example.com",
+    )
+    workspace = create_workspace(test_client, token)
+
+    def fail_commit(self: SQLAlchemySession) -> None:
+        raise RuntimeError("Simulated database commit failure.")
+
+    # Simulate a failure specifically during document upload persistence.
+    monkeypatch.setattr(SQLAlchemySession, "commit", fail_commit)
+
+    with pytest.raises(
+        RuntimeError,
+        match="Simulated database commit failure",
+    ):
+        upload_pdf(
+            test_client,
+            workspace_id=workspace["id"],
+            token=token,
+        )
+
+    # Neither the document nor its outbox event should persist.
+    document_count = db_session.scalar(
+        select(func.count(Document.id)).where(
+            Document.workspace_id == workspace["id"],
+        )
+    )
+    assert document_count == 0
+
+    outbox_count = db_session.scalar(
+        select(func.count(OutboxEvent.id))
+    )
+    assert outbox_count == 0
+
+    # The uploaded PDF must be removed after the failed transaction.
+    assert list(document_storage.iterdir()) == []
