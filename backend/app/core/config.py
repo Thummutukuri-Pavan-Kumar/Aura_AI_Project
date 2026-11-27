@@ -55,6 +55,7 @@ class Settings(BaseSettings):
         description="OpenAI API key",
         repr=False,
     )
+
     openai_model: str = Field(
         default="gpt-6.2-sol",
         description="Default OpenAI model",
@@ -86,6 +87,29 @@ class Settings(BaseSettings):
         default=0.10,
         ge=0,
         lt=0.5,
+    )
+
+    # Document embedding configuration
+    embedding_model: str = Field(
+        default="text-embedding-3-small",
+        min_length=1,
+    )
+
+    embedding_dimensions: int = Field(
+        default=1536,
+        gt=0,
+    )
+
+    embedding_batch_size: int = Field(
+        default=100,
+        gt=0,
+        le=2048,
+    )
+
+    embedding_timeout_seconds: float = Field(
+        default=60.0,
+        gt=0,
+        le=300,
     )
 
     # Document upload and storage configuration

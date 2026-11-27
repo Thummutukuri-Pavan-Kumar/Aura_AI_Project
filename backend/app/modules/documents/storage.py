@@ -54,7 +54,14 @@ def _resolve_storage_path(storage_dir: Path, storage_key: str) -> Path:
         raise DocumentStorageError("Invalid document storage path.")
 
     return destination
+def get_stored_document_path(
+    storage_key: str,
+    *,
+    storage_dir: Path,
+) -> Path:
+    """Return a safely resolved path for a stored PDF."""
 
+    return _resolve_storage_path(storage_dir, storage_key)
 
 def _resolve_quarantine_path(
     storage_dir: Path,
