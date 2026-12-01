@@ -1,21 +1,17 @@
-
 import logging
 import math
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.embeddings import EmbeddingProvider, create_embedding_provider
-from app.modules.documents.chunking import (
-    chunk_extracted_pdf,
-)
-from app.modules.documents.extraction import (
-    extract_pdf_text,
-)
+from app.modules.documents.chunking import chunk_extracted_pdf
+from app.modules.documents.extraction import extract_pdf_text
 from app.modules.documents.models import (
     EMBEDDING_DIMENSIONS,
     Document,
@@ -24,6 +20,8 @@ from app.modules.documents.models import (
 from app.modules.documents.storage import get_stored_document_path
 
 logger = logging.getLogger(__name__)
+
+PROCESSING_LEASE_SECONDS = 1800
 
 
 class DocumentProcessingError(Exception):
@@ -35,11 +33,24 @@ class DocumentNotFoundError(DocumentProcessingError):
 
 
 class DocumentAlreadyProcessingError(DocumentProcessingError):
-    """Raised when another worker is processing the document."""
+    """Raised when another worker holds an active processing lease."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        retry_after_seconds: int,
+    ) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds
 
 
 class DocumentNotReadyError(DocumentProcessingError):
     """Raised when a document is not eligible for processing."""
+
+
+class DocumentLeaseLostError(DocumentProcessingError):
+    """Raised when a worker no longer owns the processing lease."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,8 +66,8 @@ class DocumentProcessingResult:
 def _claim_document(
     db: Session,
     document_id: UUID,
-) -> Document | None:
-    """Atomically claim a document for processing."""
+) -> tuple[Document, UUID | None]:
+    """Claim a document or recover it when its processing lease expires."""
 
     document = db.execute(
         select(Document)
@@ -68,33 +79,50 @@ def _claim_document(
         raise DocumentNotFoundError("Document not found.")
 
     if document.status == "completed":
-        return document
+        return document, None
+
+    database_now = db.scalar(select(func.now()))
 
     if document.status == "processing":
-        raise DocumentAlreadyProcessingError(
-            "Document is already being processed."
-        )
+        lease_expiry = document.processing_lease_expires_at
 
-    if document.status not in {"uploaded", "queued", "failed"}:
+        if lease_expiry is not None and lease_expiry > database_now:
+            remaining_seconds = math.ceil(
+                (lease_expiry - database_now).total_seconds()
+            )
+
+            raise DocumentAlreadyProcessingError(
+                "Document is already being processed.",
+                retry_after_seconds=max(1, remaining_seconds + 1),
+            )
+
+    elif document.status not in {"uploaded", "queued", "failed"}:
         raise DocumentNotReadyError(
             "Document is not eligible for processing."
         )
 
+    processing_token = uuid4()
+
     document.status = "processing"
     document.error_message = None
+    document.processing_token = processing_token
+    document.processing_lease_expires_at = (
+        database_now + timedelta(seconds=PROCESSING_LEASE_SECONDS)
+    )
 
     db.commit()
     db.refresh(document)
 
-    return document
+    return document, processing_token
 
 
 def _mark_document_failed(
     db: Session,
     document_id: UUID,
+    processing_token: UUID,
     error: Exception,
 ) -> None:
-    """Mark an existing processing document as failed."""
+    """Mark a document failed only when this worker still owns its lease."""
 
     try:
         db.rollback()
@@ -108,15 +136,23 @@ def _mark_document_failed(
         if document is None:
             return
 
-        if document.status != "processing":
+        if (
+            document.status != "processing"
+            or document.processing_token != processing_token
+        ):
+            logger.warning(
+                "Skipping failure update because processing ownership changed: "
+                "document_id=%s",
+                document_id,
+            )
             return
 
         document.status = "failed"
-
-        # Avoid storing sensitive provider responses or document contents.
         document.error_message = (
             f"Document processing failed ({type(error).__name__})."
         )
+        document.processing_token = None
+        document.processing_lease_expires_at = None
 
         db.commit()
 
@@ -147,10 +183,7 @@ def _validate_embeddings(
                 f"Embedding {index} has an invalid dimension."
             )
 
-        if not all(
-            math.isfinite(value)
-            for value in embedding
-        ):
+        if not all(math.isfinite(value) for value in embedding):
             raise DocumentProcessingError(
                 f"Embedding {index} contains invalid numeric values."
             )
@@ -166,11 +199,12 @@ async def process_document(
     """
     Extract, chunk, embed and persist an uploaded PDF.
 
+    A lease and fencing token protect processing ownership.
     Database transactions are kept separate from external embedding calls.
     A caller-supplied embedding provider remains owned by the caller.
     """
 
-    document = _claim_document(db, document_id)
+    document, processing_token = _claim_document(db, document_id)
 
     if document.status == "completed":
         return DocumentProcessingResult(
@@ -178,6 +212,11 @@ async def process_document(
             status=document.status,
             page_count=document.page_count or 0,
             chunk_count=document.chunk_count,
+        )
+
+    if processing_token is None:
+        raise DocumentLeaseLostError(
+            "Document processing ownership could not be established."
         )
 
     storage_key = document.storage_key
@@ -230,7 +269,7 @@ async def process_document(
             expected_dimensions=EMBEDDING_DIMENSIONS,
         )
 
-        # Persist all chunks and vectors in one database transaction.
+        # Verify ownership before persisting any chunks.
         current_document = db.execute(
             select(Document)
             .where(Document.id == document_id)
@@ -242,9 +281,12 @@ async def process_document(
                 "Document was deleted during processing."
             )
 
-        if current_document.status != "processing":
-            raise DocumentNotReadyError(
-                "Document is no longer in the processing state."
+        if (
+            current_document.status != "processing"
+            or current_document.processing_token != processing_token
+        ):
+            raise DocumentLeaseLostError(
+                "Document processing lease was lost."
             )
 
         db.execute(
@@ -277,6 +319,8 @@ async def process_document(
         current_document.chunk_count = len(document_chunks)
         current_document.status = "completed"
         current_document.error_message = None
+        current_document.processing_token = None
+        current_document.processing_lease_expires_at = None
 
         db.commit()
 
@@ -297,11 +341,13 @@ async def process_document(
     except Exception as exc:
         db.rollback()
 
-        _mark_document_failed(
-            db,
-            document_id,
-            exc,
-        )
+        if not isinstance(exc, DocumentLeaseLostError):
+            _mark_document_failed(
+                db,
+                document_id,
+                processing_token,
+                exc,
+            )
 
         logger.exception(
             "Document processing failed: document_id=%s",

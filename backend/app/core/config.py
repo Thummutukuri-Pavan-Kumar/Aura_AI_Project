@@ -30,6 +30,12 @@ class Settings(BaseSettings):
         repr=False,
     )
 
+    redis_url: str = Field(
+        default="redis://localhost:6379/0",
+        description="Redis broker connection URL for Celery",
+        repr=False,
+    )
+
     jwt_secret_key: str = Field(
         default="",
         description="Secret used to sign JWT access tokens",

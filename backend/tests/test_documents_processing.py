@@ -1,8 +1,9 @@
 
+from datetime import timedelta
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.embeddings.schemas import EmbeddingResponse
@@ -15,6 +16,7 @@ from app.modules.documents.extraction import (
 from app.modules.documents.models import Document, DocumentChunk
 from app.modules.documents.processing import (
     DocumentAlreadyProcessingError,
+    DocumentLeaseLostError,
     DocumentProcessingError,
     process_document,
 )
@@ -315,6 +317,158 @@ async def test_processing_failure_marks_document_failed(
 
 
 @pytest.mark.anyio
+async def test_expired_processing_lease_can_be_reclaimed(
+    test_client,
+    db_session: Session,
+    tmp_path,
+    monkeypatch,
+    processing_chunks,
+    extraction_result,
+):
+    user, token = register_and_login(
+        test_client,
+        email="processing-expired-lease@example.com",
+    )
+    workspace = create_workspace(test_client, token)
+
+    document = create_document(
+        db_session,
+        workspace_id=workspace["id"],
+        uploaded_by=user["id"],
+        status="processing",
+    )
+    document.processing_token = uuid4()
+    document.processing_lease_expires_at = (
+        db_session.scalar(select(func.now()))
+        - timedelta(minutes=1)
+    )
+    document_id = document.id
+
+    old_token = document.processing_token
+
+    import app.modules.documents.processing as processing
+
+    monkeypatch.setattr(
+        processing,
+        "get_stored_document_path",
+        lambda storage_key, *, storage_dir: tmp_path / "research-paper.pdf",
+    )
+    monkeypatch.setattr(
+        processing,
+        "extract_pdf_text",
+        lambda pdf_path: extraction_result,
+    )
+    monkeypatch.setattr(
+        processing,
+        "chunk_extracted_pdf",
+        lambda extraction: processing_chunks,
+    )
+
+    provider = FakeEmbeddingProvider()
+
+    result = await process_document(
+        db_session,
+        document_id,
+        storage_dir=tmp_path,
+        embedding_provider=provider,
+    )
+
+    recovered_document = db_session.get(Document, document_id)
+
+    assert result.status == "completed"
+    assert recovered_document is not None
+    assert recovered_document.status == "completed"
+    assert recovered_document.processing_token is None
+    assert recovered_document.processing_lease_expires_at is None
+    assert recovered_document.processing_token != old_token
+    assert recovered_document.chunk_count == 2
+    assert len(provider.embed_calls) == 1
+
+@pytest.mark.anyio
+async def test_stale_worker_cannot_persist_results_after_lease_reclaimed(
+    test_client,
+    db_session: Session,
+    tmp_path,
+    monkeypatch,
+    processing_chunks,
+    extraction_result,
+):
+    user, token = register_and_login(
+        test_client,
+        email="processing-stale-worker@example.com",
+    )
+    workspace = create_workspace(test_client, token)
+
+    document = create_document(
+        db_session,
+        workspace_id=workspace["id"],
+        uploaded_by=user["id"],
+    )
+    document_id = document.id
+
+    import app.modules.documents.processing as processing
+
+    monkeypatch.setattr(
+        processing,
+        "get_stored_document_path",
+        lambda storage_key, *, storage_dir: tmp_path / "research-paper.pdf",
+    )
+    monkeypatch.setattr(
+        processing,
+        "extract_pdf_text",
+        lambda pdf_path: extraction_result,
+    )
+    monkeypatch.setattr(
+        processing,
+        "chunk_extracted_pdf",
+        lambda extraction: processing_chunks,
+    )
+
+    new_processing_token = uuid4()
+
+    class OwnershipChangingProvider(FakeEmbeddingProvider):
+        async def embed(self, texts: list[str]) -> EmbeddingResponse:
+            # Simulate another worker reclaiming the document.
+            current_document = db_session.get(Document, document_id)
+            assert current_document is not None
+
+            current_document.processing_token = new_processing_token
+            awaitable_now = db_session.scalar(select(func.now()))
+            current_document.processing_lease_expires_at = (
+                awaitable_now + timedelta(minutes=30)
+            )
+            db_session.commit()
+
+            return await super().embed(texts)
+
+    provider = OwnershipChangingProvider()
+
+    with pytest.raises(DocumentLeaseLostError):
+        await process_document(
+            db_session,
+            document_id,
+            storage_dir=tmp_path,
+            embedding_provider=provider,
+        )
+
+    persisted_document = db_session.get(Document, document_id)
+
+    assert persisted_document is not None
+    assert persisted_document.status == "processing"
+    assert persisted_document.processing_token == new_processing_token
+    assert persisted_document.processing_lease_expires_at is not None
+
+    persisted_chunks = list(
+        db_session.scalars(
+            select(DocumentChunk).where(
+                DocumentChunk.document_id == document_id
+            )
+        )
+    )
+
+    assert persisted_chunks == []
+
+@pytest.mark.anyio
 async def test_already_processing_document_is_not_processed_again(
     test_client,
     db_session: Session,
@@ -332,11 +486,16 @@ async def test_already_processing_document_is_not_processed_again(
         uploaded_by=user["id"],
         status="processing",
     )
+    document.processing_token = uuid4()
+    document.processing_lease_expires_at = (
+        db_session.scalar(select(func.now()))
+        + timedelta(minutes=10)
+    )
     document_id = document.id
 
     provider = FakeEmbeddingProvider()
 
-    with pytest.raises(DocumentAlreadyProcessingError):
+    with pytest.raises(DocumentAlreadyProcessingError) as exc_info:
         await process_document(
             db_session,
             document_id,
@@ -344,4 +503,5 @@ async def test_already_processing_document_is_not_processed_again(
             embedding_provider=provider,
         )
 
+    assert 600 <= exc_info.value.retry_after_seconds <= 602
     assert provider.embed_calls == []
