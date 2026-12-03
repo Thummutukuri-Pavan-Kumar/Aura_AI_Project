@@ -8,6 +8,19 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
+from app.embeddings.base import EmbeddingProvider
+from app.embeddings.dependencies import get_embedding_provider
+from app.embeddings.exceptions import (
+    EmbeddingAuthenticationError,
+    EmbeddingConfigurationError,
+    EmbeddingConnectionError,
+    EmbeddingError,
+    EmbeddingProviderError,
+    EmbeddingProviderRequestError,
+    EmbeddingRateLimitError,
+    EmbeddingResponseError,
+    EmbeddingTimeoutError,
+)
 from app.llm.base import LLMProvider
 from app.llm.context import ContextWindowExceededError
 from app.llm.dependencies import get_llm_provider
@@ -31,12 +44,14 @@ from app.modules.conversations.locking import (
 from app.modules.conversations.schemas import (
     ChatMessageCreateRequest,
     ChatResponse,
+    ChatSourceResponse,
     ConversationCreateRequest,
     ConversationListResponse,
     ConversationResponse,
     ConversationUpdateRequest,
     MessageListResponse,
 )
+from app.modules.retrieval.service import retrieve_relevant_chunks
 from app.modules.users.models import User
 from app.modules.workspaces.dependencies import get_workspace_membership
 from app.modules.workspaces.models import WorkspaceMember
@@ -113,13 +128,52 @@ def _raise_chat_http_exception(exc: LLMError) -> None:
         status_code=status.HTTP_502_BAD_GATEWAY,
         detail="An AI generation error occurred.",
     ) from exc
+def _raise_embedding_http_exception(exc: EmbeddingError) -> None:
+    """Translate embedding provider failures into safe HTTP errors."""
 
+    if isinstance(exc, EmbeddingTimeoutError):
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="The embedding service did not respond in time.",
+        ) from exc
 
+    if isinstance(
+        exc,
+        (
+            EmbeddingConfigurationError,
+            EmbeddingRateLimitError,
+        ),
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The embedding service is temporarily unavailable.",
+        ) from exc
+
+    if isinstance(
+        exc,
+        (
+            EmbeddingAuthenticationError,
+            EmbeddingConnectionError,
+            EmbeddingProviderRequestError,
+            EmbeddingProviderError,
+            EmbeddingResponseError,
+        ),
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="The embedding service could not process your request.",
+        ) from exc
+
+    raise HTTPException(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        detail="An embedding error occurred.",
+    ) from exc
 @router.post(
     "",
     response_model=ConversationResponse,
     status_code=status.HTTP_201_CREATED,
 )
+
 def create_conversation(
     workspace_id: UUID,
     payload: ConversationCreateRequest,
@@ -240,7 +294,6 @@ def list_messages(
     except Exception as exc:
         _raise_conversation_http_exception(exc)
 
-
 @router.post(
     "/{conversation_id}/messages",
     response_model=ChatResponse,
@@ -257,20 +310,61 @@ def send_message(
     ],
     db: Annotated[Session, Depends(get_db)],
     provider: Annotated[LLMProvider, Depends(get_llm_provider)],
+    embedding_provider: Annotated[
+        EmbeddingProvider,
+        Depends(get_embedding_provider),
+    ],
 ) -> ChatResponse:
-    """Persist a user message and generate an assistant response."""
+    """Generate a workspace-grounded assistant response."""
 
     try:
         with acquire_conversation_turn_lock(
             db.get_bind(),
             conversation_id,
         ):
-            user_message, llm_request = chat_service.prepare_chat(
+            # Authorize before calling external AI services.
+            conversation = service.get_conversation(
                 db,
                 workspace_id=workspace_id,
                 conversation_id=conversation_id,
                 actor_id=current_user.id,
-                content=payload.content,
+            )
+
+            if conversation.is_archived:
+                raise chat_service.ConversationArchivedError(
+                    "Archived conversations cannot receive new messages."
+                )
+
+            # End the authorization read transaction before the
+            # potentially slow embedding API request.
+            db.rollback()
+
+            embedding_response = anyio.from_thread.run(
+                embedding_provider.embed,
+                [payload.content],
+            )
+
+            if len(embedding_response.embeddings) != 1:
+                raise EmbeddingResponseError(
+                    "Embedding provider returned an unexpected "
+                    "number of embeddings."
+                )
+
+            retrieved_chunks = retrieve_relevant_chunks(
+                db,
+                workspace_id=workspace_id,
+                query_embedding=embedding_response.embeddings[0],
+            )
+
+            user_message, llm_request, selected_chunks = (
+                chat_service.prepare_chat(
+                    db,
+                    workspace_id=workspace_id,
+                    conversation_id=conversation_id,
+                    actor_id=current_user.id,
+                    content=payload.content,
+                    retrieved_chunks=retrieved_chunks,
+                )
             )
 
             response = anyio.from_thread.run(
@@ -289,6 +383,17 @@ def send_message(
         return ChatResponse(
             user_message=user_message,
             assistant_message=assistant_message,
+            sources=[
+                ChatSourceResponse(
+                    document_id=chunk.document_id,
+                    document_name=chunk.filename,
+                    chunk_id=chunk.chunk_id,
+                    page_start=chunk.page_start,
+                    page_end=chunk.page_end,
+                    similarity=chunk.similarity,
+                )
+                for chunk in selected_chunks
+            ],
         )
 
     except ChatTurnInProgressError as exc:
@@ -318,6 +423,14 @@ def send_message(
         service.ConversationPermissionError,
     ) as exc:
         _raise_conversation_http_exception(exc)
+
+    except EmbeddingError as exc:
+        logger.exception(
+            "Chat embedding failed: workspace_id=%s conversation_id=%s",
+            workspace_id,
+            conversation_id,
+        )
+        _raise_embedding_http_exception(exc)
 
     except LLMError as exc:
         logger.exception(

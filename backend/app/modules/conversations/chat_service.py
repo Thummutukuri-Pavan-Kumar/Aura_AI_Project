@@ -1,5 +1,6 @@
 
 import logging
+from collections.abc import Sequence
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -10,6 +11,11 @@ from app.llm.context import build_bounded_context
 from app.llm.schemas import LLMMessage, LLMRequest, LLMResponse
 from app.modules.conversations import service as conversation_service
 from app.modules.conversations.models import Conversation, Message
+from app.modules.retrieval.context import (
+    DOCUMENT_CONTEXT_INSTRUCTIONS,
+    build_retrieval_context,
+)
+from app.modules.retrieval.schemas import RetrievedChunk
 
 logger = logging.getLogger(__name__)
 
@@ -79,14 +85,16 @@ def prepare_chat(
     conversation_id: UUID,
     actor_id: UUID,
     content: str,
-) -> tuple[Message, LLMRequest]:
+    retrieved_chunks: Sequence[RetrievedChunk] | None = None,
+) -> tuple[Message, LLMRequest, list[RetrievedChunk]]:
     """Validate context, persist the user message and prepare model input.
 
-    Context construction happens before persistence. An oversized message
-    therefore cannot create a database message or update the conversation.
+    Retrieved document excerpts are included as untrusted reference
+    material. Context construction happens before message persistence,
+    so oversized requests cannot create partial chat turns.
 
-    The accepted user message is committed before the external provider
-    is called, so an LLM network request never holds a DB transaction open.
+    The accepted user message is committed before the external LLM
+    provider is called.
     """
 
     try:
@@ -124,9 +132,28 @@ def prepare_chat(
 
         candidate_messages = [*history, current_message]
 
+        retrieval_context = ""
+        selected_chunks: list[RetrievedChunk] = []
+
+        if retrieved_chunks:
+            retrieval_context, selected_chunks = build_retrieval_context(
+                retrieved_chunks,
+                max_tokens=settings.retrieval_context_max_tokens,
+                encoding_name=settings.llm_tokenizer_encoding,
+            )
+
+        instructions = CHAT_INSTRUCTIONS
+
+        if retrieval_context:
+            instructions = (
+                f"{CHAT_INSTRUCTIONS}\n\n"
+                f"{DOCUMENT_CONTEXT_INSTRUCTIONS}\n\n"
+                f"{retrieval_context}"
+            )
+
         bounded_messages = build_bounded_context(
             candidate_messages,
-            instructions=CHAT_INSTRUCTIONS,
+            instructions=instructions,
             max_input_tokens=settings.llm_max_input_tokens,
             safety_margin=settings.llm_token_safety_margin,
             encoding_name=settings.llm_tokenizer_encoding,
@@ -134,7 +161,7 @@ def prepare_chat(
 
         request = LLMRequest(
             messages=bounded_messages,
-            instructions=CHAT_INSTRUCTIONS,
+            instructions=instructions,
         )
 
         user_message = Message(
@@ -158,13 +185,14 @@ def prepare_chat(
 
         logger.info(
             "User message persisted: conversation_id=%s message_id=%s "
-            "context_messages=%s",
+            "context_messages=%s retrieved_chunks=%s",
             conversation_id,
             user_message.id,
             len(bounded_messages),
+            len(selected_chunks),
         )
 
-        return user_message, request
+        return user_message, request, selected_chunks
 
     except Exception:
         db.rollback()

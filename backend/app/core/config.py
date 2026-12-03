@@ -117,6 +117,26 @@ class Settings(BaseSettings):
         gt=0,
         le=300,
     )
+        # RAG retrieval configuration
+    retrieval_top_k: int = Field(
+        default=5,
+        gt=0,
+        le=50,
+        description="Maximum number of document chunks retrieved per query",
+    )
+
+    retrieval_min_similarity: float = Field(
+        default=0.25,
+        ge=-1.0,
+        le=1.0,
+        description="Minimum cosine similarity for a retrieved document chunk",
+    )
+    retrieval_context_max_tokens: int = Field(
+        default=3000,
+        gt=0,
+        le=12000,
+        description="Maximum token budget for retrieved document excerpts",
+    )
 
     # Document upload and storage configuration
     document_storage_dir: Path = Field(

@@ -9,8 +9,29 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import settings
 from app.database import models  # noqa: F401
 from app.database.session import get_db
+from app.embeddings.dependencies import get_embedding_provider
+from app.embeddings.schemas import EmbeddingResponse
 from app.main import create_app
 
+
+class TestEmbeddingProvider:
+    """Deterministic embedding provider for API integration tests."""
+
+    async def embed(self, texts: list[str]) -> EmbeddingResponse:
+        dimensions = settings.embedding_dimensions
+
+        return EmbeddingResponse(
+            embeddings=tuple(
+                tuple([1.0] + [0.0] * (dimensions - 1))
+                for _ in texts
+            ),
+            model=settings.embedding_model,
+            dimensions=dimensions,
+            total_tokens=5 * len(texts),
+        )
+
+    async def close(self) -> None:
+        """No external resources need to be closed."""
 
 @pytest.fixture(scope="session")
 def test_engine() -> Generator[Engine]:
@@ -69,6 +90,9 @@ def test_client(db_session: Session) -> Generator[TestClient]:
         yield db_session
 
     test_app.dependency_overrides[get_db] = override_get_db
+    test_app.dependency_overrides[get_embedding_provider] = (
+        lambda: TestEmbeddingProvider()
+    )
 
     try:
         with TestClient(test_app) as client:

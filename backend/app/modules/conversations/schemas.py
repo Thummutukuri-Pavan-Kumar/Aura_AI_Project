@@ -125,9 +125,19 @@ class ChatMessageCreateRequest(BaseModel):
 
         return normalized
 
+class ChatSourceResponse(BaseModel):
+    """Represent a document excerpt used to answer a chat question."""
+
+    document_id: UUID
+    document_name: str
+    chunk_id: UUID
+    page_start: int | None
+    page_end: int | None
+    similarity: float = Field(ge=-1.0, le=1.0)
 
 class ChatResponse(BaseModel):
     """Represent one completed user-assistant chat turn."""
 
     user_message: MessageResponse
     assistant_message: MessageResponse
+    sources: list[ChatSourceResponse] = Field(default_factory=list)
