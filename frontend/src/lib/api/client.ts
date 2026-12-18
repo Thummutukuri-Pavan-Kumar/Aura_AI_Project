@@ -1,6 +1,13 @@
 import axios from 'axios'
 
-import { clearAccessToken, getAccessToken } from '../../features/auth/token-storage'
+import {
+  clearAccessToken,
+  getAccessToken,
+} from '../../features/auth/token-storage'
+
+import {
+  notifySessionExpired,
+} from '../../features/auth/session-events'
 
 const baseURL = import.meta.env.VITE_API_BASE_URL
 
@@ -22,7 +29,10 @@ apiClient.interceptors.request.use((config) => {
   const accessToken = getAccessToken()
 
   if (accessToken) {
-    config.headers.set('Authorization', `Bearer ${accessToken}`)
+    config.headers.set(
+      'Authorization',
+      `Bearer ${accessToken}`,
+    )
   }
 
   return config
@@ -31,15 +41,35 @@ apiClient.interceptors.request.use((config) => {
 apiClient.interceptors.response.use(
   (response) => response,
   (error: unknown) => {
-    if (axios.isAxiosError(error) && error.response?.status === 401) {
-      const requestUrl = error.config?.url ?? ''
+    if (
+      !axios.isAxiosError(error) ||
+      error.response?.status !== 401
+    ) {
+      return Promise.reject(error)
+    }
 
-      const isPublicAuthRequest =
-        requestUrl.endsWith('/auth/login') ||
-        requestUrl.endsWith('/auth/register')
+    const requestUrl = error.config?.url ?? ''
+    const requestPath = requestUrl.split('?')[0]
 
-      if (!isPublicAuthRequest) {
+    const isPublicAuthRequest = [
+      '/auth/login',
+      '/auth/register',
+      '/auth/google',
+    ].some((path) => requestPath.endsWith(path))
+
+    if (!isPublicAuthRequest) {
+      const requestAuthorization =
+        error.config?.headers?.get('Authorization')
+
+      const currentToken = getAccessToken()
+
+      const requestUsedCurrentToken =
+        typeof requestAuthorization === 'string' &&
+        requestAuthorization === `Bearer ${currentToken}`
+
+      if (currentToken && requestUsedCurrentToken) {
         clearAccessToken()
+        notifySessionExpired()
       }
     }
 

@@ -21,6 +21,10 @@ import {
 import { getAccessToken } from './token-storage'
 
 import {
+  AUTH_SESSION_EXPIRED_EVENT,
+} from './session-events'
+
+import {
   AuthContext,
 } from './auth-context-state'
 
@@ -47,21 +51,51 @@ export function AuthProvider({
 
   const queryClient = useQueryClient()
 
+  // Handle session expiration reported by the API client.
+  useEffect(() => {
+    function handleSessionExpired() {
+      logoutApi()
+      setUser(null)
+      queryClient.clear()
+    }
+
+    window.addEventListener(
+      AUTH_SESSION_EXPIRED_EVENT,
+      handleSessionExpired,
+    )
+
+    return () => {
+      window.removeEventListener(
+        AUTH_SESSION_EXPIRED_EVENT,
+        handleSessionExpired,
+      )
+    }
+  }, [queryClient])
+
   // Authenticate using Google and retrieve the current user.
   const loginWithGoogle = useCallback(
     async (credential: string): Promise<User> => {
       await loginWithGoogleApi({ credential })
 
+      const sessionToken = getAccessToken()
+
       try {
         const currentUser = await getCurrentUser()
 
-        setUser(currentUser)
+        if (getAccessToken() === sessionToken) {
+          setUser(currentUser)
+        }
 
         return currentUser
       } catch (error) {
-        logoutApi()
-        setUser(null)
-        queryClient.clear()
+        if (
+          sessionToken &&
+          getAccessToken() === sessionToken
+        ) {
+          logoutApi()
+          setUser(null)
+          queryClient.clear()
+        }
 
         throw error
       }
@@ -74,9 +108,9 @@ export function AuthProvider({
     let isActive = true
 
     async function restoreSession() {
-      const token = getAccessToken()
+      const sessionToken = getAccessToken()
 
-      if (!token) {
+      if (!sessionToken) {
         if (isActive) {
           setIsLoading(false)
         }
@@ -87,16 +121,20 @@ export function AuthProvider({
       try {
         const currentUser = await getCurrentUser()
 
-        if (isActive) {
+        if (
+          isActive &&
+          getAccessToken() === sessionToken
+        ) {
           setUser(currentUser)
         }
       } catch {
-        // An invalid or expired token cannot restore a session.
-        logoutApi()
-        queryClient.clear()
+        if (getAccessToken() === sessionToken) {
+          logoutApi()
+          queryClient.clear()
 
-        if (isActive) {
-          setUser(null)
+          if (isActive) {
+            setUser(null)
+          }
         }
       } finally {
         if (isActive) {
@@ -117,16 +155,25 @@ export function AuthProvider({
     async (payload: LoginRequest): Promise<User> => {
       await loginApi(payload)
 
+      const sessionToken = getAccessToken()
+
       try {
         const currentUser = await getCurrentUser()
 
-        setUser(currentUser)
+        if (getAccessToken() === sessionToken) {
+          setUser(currentUser)
+        }
 
         return currentUser
       } catch (error) {
-        logoutApi()
-        setUser(null)
-        queryClient.clear()
+        if (
+          sessionToken &&
+          getAccessToken() === sessionToken
+        ) {
+          logoutApi()
+          setUser(null)
+          queryClient.clear()
+        }
 
         throw error
       }
