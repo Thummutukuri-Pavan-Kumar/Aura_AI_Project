@@ -1,4 +1,4 @@
-﻿
+
 import { useMemo, useState } from 'react'
 import {
   AlertCircle,
@@ -1022,7 +1022,7 @@ export default function TasksPage() {
 
             <footer className="tasks-pagination">
               <span>
-                Showing {page * PAGE_SIZE + 1}â€“
+                Showing {page * PAGE_SIZE + 1}–
                 {Math.min((page + 1) * PAGE_SIZE, totalTasks)} of {totalTasks}
               </span>
 

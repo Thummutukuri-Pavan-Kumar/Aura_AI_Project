@@ -1,4 +1,4 @@
-﻿
+
 import {
   Activity,
   ArrowRight,
@@ -10,6 +10,7 @@ import {
   Files,
   FolderKanban,
   MessageSquareText,
+  MoreHorizontal,
   Plus,
   ShieldCheck,
   Sparkles,
@@ -46,9 +47,9 @@ export default function OverviewPage() {
     {
       label: 'Knowledge documents',
       value: dashboardLoading
-        ? 'â€¦'
+        ? '…'
         : dashboardError
-          ? 'â€”'
+          ? '—'
           : dashboard.documentCount.toLocaleString(),
       detail: 'Your workspace library',
       icon: Files,
@@ -58,9 +59,9 @@ export default function OverviewPage() {
     {
       label: 'AI conversations',
       value: dashboardLoading
-        ? 'â€¦'
+        ? '…'
         : dashboardError
-          ? 'â€”'
+          ? '—'
           : dashboard.conversationCount.toLocaleString(),
       detail: 'Your conversation history',
       icon: MessageSquareText,
@@ -70,9 +71,9 @@ export default function OverviewPage() {
     {
       label: 'Active projects',
       value: dashboardLoading
-        ? 'â€¦'
+        ? '…'
         : dashboardError
-          ? 'â€”'
+          ? '—'
           : dashboard.projectCount.toLocaleString(),
       detail: 'Projects in your workspace',
       icon: FolderKanban,
@@ -82,9 +83,9 @@ export default function OverviewPage() {
     {
       label: 'Open tasks',
       value: dashboardLoading
-        ? 'â€¦'
+        ? '…'
         : dashboardError
-          ? 'â€”'
+          ? '—'
           : dashboard.openTaskCount.toLocaleString(),
       detail: 'Tasks to keep moving',
       icon: CheckSquare,
@@ -168,9 +169,7 @@ export default function OverviewPage() {
                   <Icon size={18} />
                 </span>
 
-                <span className="stat-more-icon" aria-hidden="true">
-                  Â·Â·Â·
-                </span>
+                <MoreHorizontal size={16} aria-hidden="true" />
               </div>
 
               <div className="stat-card-body">

@@ -1,4 +1,4 @@
-﻿import { useState } from 'react'
+import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import GoogleSignInButton from './GoogleSignInButton'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -119,7 +119,7 @@ export default function RegisterPage() {
         </div>
 
         <p className="auth-brand-footer">
-          AURA AI Â· Intelligent work, unified.
+          AURA AI · Intelligent work, unified.
         </p>
       </section>
 
@@ -206,7 +206,7 @@ export default function RegisterPage() {
               disabled={isSubmitting}
             >
               {isSubmitting ? 'Creating account...' : 'Create account'}
-              {!isSubmitting && <span aria-hidden="true">â†’</span>}
+              {!isSubmitting && <span aria-hidden="true">→</span>}
             </button>
           </form>
           <GoogleSignInButton />

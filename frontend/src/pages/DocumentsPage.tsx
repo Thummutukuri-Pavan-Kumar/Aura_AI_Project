@@ -1,4 +1,4 @@
-﻿
+
 import { useRef, useState } from 'react'
 import type { ChangeEvent, DragEvent } from 'react'
 
@@ -446,7 +446,7 @@ function setPage(
             </button>
           </p>
 
-          <span>PDF files only Â· Maximum file size 20 MB</span>
+          <span>PDF files only · Maximum file size 20 MB</span>
         </div>
       </section>
 
@@ -524,7 +524,7 @@ function setPage(
 
             <div className="documents-pagination">
               <span>
-                Showing {(page - 1) * PAGE_SIZE + 1}â€“
+                Showing {(page - 1) * PAGE_SIZE + 1}–
                 {Math.min(page * PAGE_SIZE, totalDocuments)} of{' '}
                 {totalDocuments}
               </span>

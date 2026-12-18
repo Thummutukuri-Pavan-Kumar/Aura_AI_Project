@@ -1,4 +1,4 @@
-﻿import { useState } from 'react'
+import { useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Eye, EyeOff, LockKeyhole, Mail, ShieldCheck, Sparkles } from 'lucide-react'
@@ -105,7 +105,7 @@ export default function LoginPage() {
         </div>
 
         <p className="auth-brand-footer">
-          AURA AI Â· Intelligent work, unified.
+          AURA AI · Intelligent work, unified.
         </p>
       </section>
 
@@ -171,7 +171,7 @@ export default function LoginPage() {
               disabled={isSubmitting}
             >
               {isSubmitting ? 'Signing in...' : 'Sign in to AURA'}
-              {!isSubmitting && <span aria-hidden="true">â†’</span>}
+              {!isSubmitting && <span aria-hidden="true">→</span>}
             </button>
           </form>
           <GoogleSignInButton />

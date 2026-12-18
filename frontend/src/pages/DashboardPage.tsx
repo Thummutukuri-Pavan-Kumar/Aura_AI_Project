@@ -1,4 +1,4 @@
-﻿
+
 import { useState, useRef, useEffect } from 'react'
 import {
   Activity,
@@ -132,9 +132,9 @@ function DashboardPage() {
     {
       label: 'Knowledge documents',
       value: dashboardLoading
-        ? 'â€¦'
+        ? '…'
         : dashboardError
-          ? 'â€”'
+          ? '—'
           : dashboard.documentCount.toLocaleString(),
       detail: 'Your workspace library',
       icon: Files,
@@ -144,9 +144,9 @@ function DashboardPage() {
     {
       label: 'AI conversations',
       value: dashboardLoading
-        ? 'â€¦'
+        ? '…'
         : dashboardError
-          ? 'â€”'
+          ? '—'
           : dashboard.conversationCount.toLocaleString(),
       detail: 'Your conversation history',
       icon: MessageSquareText,
@@ -156,9 +156,9 @@ function DashboardPage() {
     {
       label: 'Active projects',
       value: dashboardLoading
-        ? 'â€¦'
+        ? '…'
         : dashboardError
-          ? 'â€”'
+          ? '—'
           : dashboard.projectCount.toLocaleString(),
       detail: 'Projects in your workspace',
       icon: FolderKanban,
@@ -168,9 +168,9 @@ function DashboardPage() {
     {
       label: 'Open tasks',
       value: dashboardLoading
-        ? 'â€¦'
+        ? '…'
         : dashboardError
-          ? 'â€”'
+          ? '—'
           : dashboard.openTaskCount.toLocaleString(),
       detail: 'Tasks to keep moving',
       icon: CheckSquare,
