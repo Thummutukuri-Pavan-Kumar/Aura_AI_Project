@@ -6,9 +6,15 @@ from app.core.jwt import create_access_token
 from app.core.security import hash_password
 from app.database.session import get_db
 from app.modules.auth.dependencies import get_current_user
+from app.modules.auth.google import (
+    GoogleAuthenticationNotConfiguredError,
+    GoogleTokenVerificationError,
+    verify_google_credential,
+)
 from app.modules.auth.schemas import (
     AccessTokenResponse,
     CurrentUserResponse,
+    GoogleLoginRequest,
     RegisteredUserResponse,
     RegisteredWorkspaceResponse,
     UserLoginRequest,
@@ -16,7 +22,10 @@ from app.modules.auth.schemas import (
     UserRegistrationResponse,
 )
 from app.modules.auth.service import (
+    GoogleAccountLinkRequiredError,
+    InactiveGoogleUserError,
     UserAlreadyExistsError,
+    authenticate_google_user,
     authenticate_user,
     register_user,
 )
@@ -102,3 +111,57 @@ def get_authenticated_user(
     """Return the currently authenticated user's profile."""
 
     return current_user
+
+@router.post(
+    "/google",
+    response_model=AccessTokenResponse,
+    status_code=status.HTTP_200_OK,
+)
+def google_login(
+    payload: GoogleLoginRequest,
+    db: Session = Depends(get_db),
+) -> AccessTokenResponse:
+    """Authenticate a user through Google Identity Services."""
+
+    try:
+        subject, email = verify_google_credential(
+            payload.credential
+        )
+
+    except GoogleAuthenticationNotConfiguredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google sign-in is currently unavailable.",
+        ) from exc
+
+    except GoogleTokenVerificationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google authentication failed.",
+        ) from exc
+
+    try:
+        user = authenticate_google_user(
+            db=db,
+            subject=subject,
+            email=email,
+        )
+
+    except GoogleAccountLinkRequiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+    except InactiveGoogleUserError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account is inactive.",
+        ) from exc
+
+    access_token = create_access_token(str(user.id))
+
+    return AccessTokenResponse(
+        access_token=access_token,
+        expires_in=settings.access_token_expire_minutes * 60,
+    )

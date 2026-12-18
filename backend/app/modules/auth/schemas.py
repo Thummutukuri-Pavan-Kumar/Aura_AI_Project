@@ -72,7 +72,13 @@ class UserLoginRequest(BaseModel):
         """Normalize email addresses for consistent account lookup."""
 
         return str(value).strip().lower()
+class GoogleLoginRequest(BaseModel):
+    """Validate a Google Identity Services credential."""
 
+    credential: str = Field(
+        min_length=1,
+        max_length=8192,
+    )
 
 class AccessTokenResponse(BaseModel):
     """Return a signed access token."""

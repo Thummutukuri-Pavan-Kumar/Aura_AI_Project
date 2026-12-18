@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 
 from app.api.v1.database_health import router as database_health_router
@@ -24,6 +25,9 @@ from app.modules.documents.router import router as documents_router
 from app.modules.metadata.router import router as metadata_router
 from app.modules.projects.router import router as projects_router
 from app.modules.tasks.router import router as tasks_router
+from app.modules.tasks.workspace_router import (
+    workspace_tasks_router,
+)
 from app.modules.workspaces.router import router as workspaces_router
 
 configure_logging(settings.log_level)
@@ -31,13 +35,45 @@ configure_logging(settings.log_level)
 logger = logging.getLogger(__name__)
 
 
+def _get_provider_api_key(provider_name: str) -> str:
+    """Return the configured API key for a supported provider."""
+
+    provider_keys = {
+        "openai": settings.openai_api_key,
+        "gemini": settings.gemini_api_key,
+    }
+
+    return provider_keys.get(provider_name.strip().lower(), "")
+
+
+def _get_llm_model(provider_name: str) -> str:
+    """Return the configured model name for an LLM provider."""
+
+    models = {
+        "openai": settings.openai_model,
+        "gemini": settings.gemini_llm_model,
+    }
+
+    return models.get(provider_name.strip().lower(), "unknown")
+
+
+def _get_embedding_model(provider_name: str) -> str:
+    """Return the configured model name for an embedding provider."""
+
+    models = {
+        "openai": settings.embedding_model,
+        "gemini": settings.gemini_embedding_model,
+    }
+
+    return models.get(provider_name.strip().lower(), "unknown")
+
+
 def create_app(*, initialize_db: bool = True) -> FastAPI:
     """Create and configure the AURA AI FastAPI application."""
 
-
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-        """Manage database, LLM and embedding provider lifecycles."""
+        """Manage independent database, LLM and embedding lifecycles."""
 
         logger.info("Starting %s", settings.app_name)
 
@@ -48,24 +84,68 @@ def create_app(*, initialize_db: bool = True) -> FastAPI:
             if initialize_db:
                 initialize_database()
 
-            if settings.openai_api_key.strip():
-                application.state.llm_provider = create_llm_provider()
-                application.state.embedding_provider = (
-                    create_embedding_provider()
-                )
+            # Initialize the configured LLM independently.
+            llm_name = settings.llm_provider.strip().lower()
+            llm_api_key = _get_provider_api_key(llm_name)
 
-                logger.info(
-                    "LLM provider initialized: %s",
-                    settings.llm_provider,
-                )
-                logger.info(
-                    "Embedding provider initialized: %s",
-                    settings.embedding_model,
-                )
+            if llm_api_key:
+                try:
+                    application.state.llm_provider = (
+                        create_llm_provider(config=settings)
+                    )
+
+                    logger.info(
+                        "LLM provider initialized: provider=%s model=%s",
+                        llm_name,
+                        _get_llm_model(llm_name),
+                    )
+
+                except Exception:
+                    logger.exception(
+                        "LLM provider initialization failed: provider=%s. "
+                        "AI chat will be unavailable.",
+                        llm_name,
+                    )
             else:
                 logger.warning(
-                    "OpenAI API key is not configured; "
-                    "AI chat and document retrieval will be unavailable."
+                    "LLM provider API key is not configured: provider=%s. "
+                    "AI chat will be unavailable.",
+                    llm_name,
+                )
+
+            # Initialize the embedding provider independently.
+            embedding_name = (
+                settings.embedding_provider.strip().lower()
+            )
+            embedding_api_key = _get_provider_api_key(
+                embedding_name
+            )
+
+            if embedding_api_key:
+                try:
+                    application.state.embedding_provider = (
+                        create_embedding_provider(config=settings)
+                    )
+
+                    logger.info(
+                        "Embedding provider initialized: "
+                        "provider=%s model=%s",
+                        embedding_name,
+                        _get_embedding_model(embedding_name),
+                    )
+
+                except Exception:
+                    logger.exception(
+                        "Embedding provider initialization failed: "
+                        "provider=%s. Document retrieval will be "
+                        "unavailable.",
+                        embedding_name,
+                    )
+            else:
+                logger.warning(
+                    "Embedding provider API key is not configured: "
+                    "provider=%s. Document retrieval will be unavailable.",
+                    embedding_name,
                 )
 
             yield
@@ -100,13 +180,31 @@ def create_app(*, initialize_db: bool = True) -> FastAPI:
 
             logger.info("Shutting down %s", settings.app_name)
 
-
     application = FastAPI(
         title=settings.app_name,
         version=settings.app_version,
         description="Secure Autonomous Intelligence Platform",
         debug=settings.debug,
         lifespan=lifespan,
+    )
+
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_allowed_origins,
+        allow_credentials=True,
+        allow_methods=[
+            "GET",
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE",
+            "OPTIONS",
+        ],
+        allow_headers=[
+            "Accept",
+            "Authorization",
+            "Content-Type",
+        ],
     )
 
     application.add_exception_handler(
@@ -156,6 +254,11 @@ def create_app(*, initialize_db: bool = True) -> FastAPI:
 
     application.include_router(
         tasks_router,
+        prefix=settings.api_v1_prefix,
+    )
+
+    application.include_router(
+        workspace_tasks_router,
         prefix=settings.api_v1_prefix,
     )
 

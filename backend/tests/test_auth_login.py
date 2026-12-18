@@ -184,3 +184,28 @@ def test_login_normalizes_email(
     )
 
     assert response.status_code == 200
+
+def test_login_rejects_passwordless_google_user(
+    test_client,
+    db_session,
+):
+    """Verify Google-only users cannot log in with a password."""
+
+    user = User(
+        email="google-only@example.com",
+        hashed_password=None,
+    )
+
+    db_session.add(user)
+    db_session.flush()
+
+    response = test_client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": "google-only@example.com",
+            "password": "SomePassword@2026",
+        },
+    )
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid email or password."

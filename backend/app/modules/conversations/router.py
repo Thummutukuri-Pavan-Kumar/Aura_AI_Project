@@ -32,6 +32,7 @@ from app.llm.exceptions import (
     LLMError,
     LLMProviderError,
     LLMProviderRequestError,
+    LLMQuotaExceededError,
     LLMRateLimitError,
     LLMTimeoutError,
 )
@@ -88,6 +89,7 @@ def _raise_conversation_http_exception(exc: Exception) -> None:
     raise exc
 
 
+
 def _raise_chat_http_exception(exc: LLMError) -> None:
     """Translate provider failures into safe client-facing HTTP errors."""
 
@@ -95,6 +97,15 @@ def _raise_chat_http_exception(exc: LLMError) -> None:
         raise HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
             detail="The AI service did not respond in time. Please retry.",
+        ) from exc
+
+    if isinstance(exc, LLMQuotaExceededError):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "The AI service usage quota has been exhausted. "
+                "Please try again later."
+            ),
         ) from exc
 
     if isinstance(exc, LLMRateLimitError):
@@ -128,6 +139,7 @@ def _raise_chat_http_exception(exc: LLMError) -> None:
         status_code=status.HTTP_502_BAD_GATEWAY,
         detail="An AI generation error occurred.",
     ) from exc
+
 def _raise_embedding_http_exception(exc: EmbeddingError) -> None:
     """Translate embedding provider failures into safe HTTP errors."""
 

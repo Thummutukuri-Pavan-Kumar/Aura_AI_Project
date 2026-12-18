@@ -8,6 +8,7 @@ import pytest
 
 from app.embeddings.exceptions import (
     EmbeddingAuthenticationError,
+    EmbeddingQuotaExceededError,
     EmbeddingTimeoutError,
 )
 from app.modules.documents.processing import (
@@ -236,6 +237,47 @@ def test_process_document_task_does_not_retry_permanent_failure(
 
     retry_mock.assert_not_called()
 
+
+def test_process_document_task_does_not_retry_quota_failure(
+    monkeypatch,
+    tmp_path,
+):
+    workspace_id = uuid4()
+    arguments = make_task_arguments(workspace_id)
+
+    configure_worker(monkeypatch, tmp_path, workspace_id)
+
+    async def fake_process_document(*args, **kwargs):
+        try:
+            raise EmbeddingQuotaExceededError(
+                "Embedding provider quota has been exhausted"
+            )
+        except EmbeddingQuotaExceededError as exc:
+            raise DocumentProcessingError(
+                "Document processing failed"
+            ) from exc
+
+    monkeypatch.setattr(
+        worker_tasks,
+        "process_document",
+        fake_process_document,
+    )
+
+    retry_mock = Mock()
+
+    monkeypatch.setattr(
+        worker_tasks.process_document_task,
+        "retry",
+        retry_mock,
+    )
+
+    with pytest.raises(
+        DocumentProcessingError,
+        match="Document processing failed",
+    ):
+        worker_tasks.process_document_task.run(**arguments)
+
+    retry_mock.assert_not_called()
 
 def test_process_document_task_retries_when_already_processing(
     monkeypatch,

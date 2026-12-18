@@ -11,6 +11,10 @@ class LLMAuthenticationError(LLMError):
     """Raised when provider authentication fails."""
 
 
+class LLMQuotaExceededError(LLMError):
+    """Raised when the provider's usage quota is exhausted."""
+
+
 class LLMRateLimitError(LLMError):
     """Raised when provider rate limits are exceeded."""
 

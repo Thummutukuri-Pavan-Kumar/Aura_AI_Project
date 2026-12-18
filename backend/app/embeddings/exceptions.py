@@ -15,8 +15,12 @@ class EmbeddingAuthenticationError(EmbeddingError):
     """Raised when embedding provider authentication fails."""
 
 
+class EmbeddingQuotaExceededError(EmbeddingError):
+    """Raised when the provider's available API quota is exhausted."""
+
+
 class EmbeddingRateLimitError(EmbeddingError):
-    """Raised when embedding provider rate limits are exceeded."""
+    """Raised when embedding provider rate limits are temporarily exceeded."""
 
 
 class EmbeddingTimeoutError(EmbeddingError):

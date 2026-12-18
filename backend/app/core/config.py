@@ -16,6 +16,13 @@ class Settings(BaseSettings):
     environment: str = "development"
     debug: bool = False
     api_v1_prefix: str = "/api/v1"
+    cors_allowed_origins: list[str] = Field(
+        default_factory=lambda: [
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+        ],
+        description="Allowed browser origins for frontend access",
+    )
     log_level: str = "INFO"
 
     database_url: str = Field(
@@ -43,6 +50,11 @@ class Settings(BaseSettings):
     )
 
     jwt_algorithm: str = "HS256"
+    google_client_id: str = Field(
+        default="",
+        description="Google OAuth web application client ID",
+        repr=False,
+    )
 
     access_token_expire_minutes: int = Field(
         default=15,
@@ -62,9 +74,21 @@ class Settings(BaseSettings):
         repr=False,
     )
 
+    gemini_api_key: str = Field(
+        default="",
+        description="Google Gemini API key",
+        repr=False,
+    )
+
     openai_model: str = Field(
         default="gpt-6.2-sol",
         description="Default OpenAI model",
+    )
+
+    gemini_llm_model: str = Field(
+        default="gemini-2.5-flash-lite",
+        min_length=1,
+        description="Default Gemini LLM model",
     )
 
     llm_timeout_seconds: float = Field(
@@ -96,8 +120,18 @@ class Settings(BaseSettings):
     )
 
     # Document embedding configuration
+    embedding_provider: str = Field(
+        default="openai",
+        description="Active document embedding provider",
+    )
+
     embedding_model: str = Field(
         default="text-embedding-3-small",
+        min_length=1,
+    )
+
+    gemini_embedding_model: str = Field(
+        default="gemini-embedding-001",
         min_length=1,
     )
 

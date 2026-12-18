@@ -1,3 +1,4 @@
+
 import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -8,6 +9,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database.base import Base
 
 if TYPE_CHECKING:
+    from app.modules.auth.models import OAuthIdentity
     from app.modules.workspaces.models import Workspace, WorkspaceMember
 
 
@@ -28,9 +30,9 @@ class User(Base):
         nullable=False,
     )
 
-    hashed_password: Mapped[str] = mapped_column(
+    hashed_password: Mapped[str | None] = mapped_column(
         String(255),
-        nullable=False,
+        nullable=True,
     )
 
     is_active: Mapped[bool] = mapped_column(
@@ -58,6 +60,11 @@ class User(Base):
     )
 
     workspace_memberships: Mapped[list["WorkspaceMember"]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+
+    oauth_identities: Mapped[list["OAuthIdentity"]] = relationship(
         back_populates="user",
         cascade="all, delete-orphan",
     )

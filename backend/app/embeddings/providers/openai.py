@@ -20,6 +20,7 @@ from app.embeddings.exceptions import (
     EmbeddingInputError,
     EmbeddingProviderError,
     EmbeddingProviderRequestError,
+    EmbeddingQuotaExceededError,
     EmbeddingRateLimitError,
     EmbeddingResponseError,
     EmbeddingTimeoutError,
@@ -28,7 +29,35 @@ from app.embeddings.schemas import EmbeddingResponse
 
 logger = logging.getLogger(__name__)
 
+def _is_quota_exceeded(error: RateLimitError) -> bool:
+    """Identify permanent OpenAI quota exhaustion."""
 
+    error_body = getattr(error, "body", None)
+
+    if not isinstance(error_body, dict):
+        error_body = {}
+
+    nested_error = error_body.get("error")
+
+    if not isinstance(nested_error, dict):
+        nested_error = {}
+
+    error_codes = {
+        getattr(error, "code", None),
+        error_body.get("code"),
+        error_body.get("type"),
+        nested_error.get("code"),
+        nested_error.get("type"),
+    }
+
+    return any(
+        isinstance(code, str)
+        and code.strip().lower() in {
+            "insufficient_quota",
+            "billing_hard_limit_reached",
+        }
+        for code in error_codes
+    )
 class OpenAIEmbeddingProvider:
     """Generate text embeddings using the OpenAI Embeddings API."""
 
@@ -129,7 +158,17 @@ class OpenAIEmbeddingProvider:
                 ) from exc
 
             except RateLimitError as exc:
-                logger.warning("OpenAI embedding rate limit exceeded.")
+                if _is_quota_exceeded(exc):
+                    logger.error(
+                        "OpenAI embedding quota exhausted."
+                    )
+                    raise EmbeddingQuotaExceededError(
+                        "OpenAI embedding API quota is exhausted."
+                    ) from exc
+
+                logger.warning(
+                    "OpenAI embedding rate limit exceeded."
+                )
                 raise EmbeddingRateLimitError(
                     "OpenAI embedding rate limit exceeded."
                 ) from exc

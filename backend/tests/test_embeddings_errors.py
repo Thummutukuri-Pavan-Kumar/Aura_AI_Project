@@ -11,6 +11,7 @@ from app.embeddings.exceptions import (
     EmbeddingConnectionError,
     EmbeddingProviderError,
     EmbeddingProviderRequestError,
+    EmbeddingQuotaExceededError,
     EmbeddingRateLimitError,
     EmbeddingTimeoutError,
 )
@@ -118,6 +119,49 @@ async def test_openai_errors_are_translated(
     with pytest.raises(expected_exception):
         await provider.embed(["Test document"])
 
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("error_code", "expected_exception"),
+    [
+        ("insufficient_quota", EmbeddingQuotaExceededError),
+        ("billing_hard_limit_reached", EmbeddingQuotaExceededError),
+        (None, EmbeddingRateLimitError),
+    ],
+)
+async def test_openai_quota_errors_are_classified_correctly(
+    mock_provider,
+    monkeypatch,
+    error_code,
+    expected_exception,
+):
+    provider, client = mock_provider
+    provider_module = importlib.import_module(
+        "app.embeddings.providers.openai"
+    )
+
+    class FakeRateLimitError(Exception):
+        def __init__(self, code):
+            super().__init__("Simulated OpenAI rate limit")
+            self.code = code
+            self.body = (
+                {"error": {"code": code}}
+                if code
+                else {}
+            )
+
+    monkeypatch.setattr(
+        provider_module,
+        "RateLimitError",
+        FakeRateLimitError,
+    )
+
+    client.embeddings.create.side_effect = FakeRateLimitError(
+        error_code
+    )
+
+    with pytest.raises(expected_exception):
+        await provider.embed(["Test document"])
 
 @pytest.mark.anyio
 async def test_embedding_provider_factory_creates_openai_provider(

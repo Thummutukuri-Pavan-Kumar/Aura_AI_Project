@@ -466,27 +466,52 @@ def test_archived_conversation_rejects_new_messages(
     assert embedding_provider.calls == []
 
 
+
 def test_missing_provider_returns_service_unavailable(
     test_client: TestClient,
 ):
-    _, token = register_and_login(
-        test_client,
-        email="chat-no-provider@example.com",
-    )
-    workspace = create_workspace(test_client, token)
-    conversation = create_conversation(
-        test_client,
-        token,
-        workspace["id"],
+    from fastapi import HTTPException, status
+
+    from app.llm.dependencies import get_llm_provider
+
+    def unavailable_llm_provider():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The AI service is not configured.",
+        )
+
+    test_client.app.dependency_overrides[get_llm_provider] = (
+        unavailable_llm_provider
     )
 
-    response = test_client.post(
-        chat_url(workspace["id"], conversation["id"]),
-        json={"content": "Hello."},
-        headers=auth_headers(token),
-    )
+    try:
+        _, token = register_and_login(
+            test_client,
+            email="chat-no-provider@example.com",
+        )
+        workspace = create_workspace(test_client, token)
+        conversation = create_conversation(
+            test_client,
+            token,
+            workspace["id"],
+        )
 
-    assert response.status_code == 503
+        response = test_client.post(
+            chat_url(workspace["id"], conversation["id"]),
+            json={"content": "Hello."},
+            headers=auth_headers(token),
+        )
+
+        assert response.status_code == 503
+        assert response.json()["detail"] == (
+            "The AI service is not configured."
+        )
+    finally:
+        test_client.app.dependency_overrides.pop(
+            get_llm_provider,
+            None,
+        )
+
 
 
 def test_provider_timeout_preserves_user_message(

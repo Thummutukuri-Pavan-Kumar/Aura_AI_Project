@@ -4,6 +4,7 @@ import logging
 from uuid import UUID
 
 from celery import Task
+from celery.signals import worker_process_shutdown, worker_shutdown
 from sqlalchemy import select
 
 from app.core.config import get_settings
@@ -22,6 +23,35 @@ from app.modules.documents.processing import (
 from app.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
+
+def _dispose_worker_database(
+    sender: object | None = None,
+    **kwargs: object,
+) -> None:
+    """Dispose of database connections when a Celery worker exits."""
+
+    logger.info("Celery worker shutdown detected. Disposing database.")
+
+    try:
+        database_session.dispose_database()
+    except Exception:
+        logger.exception(
+            "Failed to dispose the Celery worker database engine."
+        )
+
+
+
+# Clean up database connections in prefork child processes.
+worker_process_shutdown.connect(
+    _dispose_worker_database,
+    weak=False,
+)
+
+# Clean up the main worker process during graceful shutdown.
+worker_shutdown.connect(
+    _dispose_worker_database,
+    weak=False,
+)
 
 DOCUMENT_PROCESS_TASK = "app.workers.tasks.process_document_task"
 

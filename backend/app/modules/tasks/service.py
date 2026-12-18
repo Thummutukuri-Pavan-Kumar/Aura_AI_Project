@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -461,3 +461,152 @@ def delete_task(
             task_id,
         )
         raise
+
+def list_workspace_tasks(
+    db: Session,
+    *,
+    workspace_id: UUID,
+    actor_id: UUID,
+    limit: int,
+    offset: int,
+    project_id: UUID | None = None,
+    status: str | None = None,
+    priority: str | None = None,
+    assigned_to: UUID | None = None,
+    unassigned_only: bool = False,
+    search: str | None = None,
+    due_after: datetime | None = None,
+    due_before: datetime | None = None,
+    overdue_only: bool = False,
+    include_archived_projects: bool = False,
+) -> tuple[list[Task], int]:
+    """List tasks across projects accessible within a workspace."""
+
+    # 1. Verify workspace membership before querying tasks.
+    _get_membership(
+        db,
+        workspace_id=workspace_id,
+        user_id=actor_id,
+    )
+
+    # 2. Validate an optional project filter against this workspace.
+    if project_id is not None:
+        _get_project(
+            db,
+            workspace_id=workspace_id,
+            project_id=project_id,
+        )
+
+    # 3. Validate assignment filters.
+    if assigned_to is not None and unassigned_only:
+        raise ValueError(
+            "assigned_to and unassigned_only cannot be used together."
+        )
+
+    if assigned_to is not None:
+        _validate_assignee(
+            db,
+            workspace_id=workspace_id,
+            assigned_to=assigned_to,
+        )
+
+    # 4. Validate the requested due-date range.
+    if (
+        due_after is not None
+        and due_before is not None
+        and due_after > due_before
+    ):
+        raise ValueError(
+            "due_after cannot be later than due_before."
+        )
+
+    # 5. Every task must belong to a project in the requested workspace.
+    filters = [
+        Project.workspace_id == workspace_id,
+    ]
+
+    if project_id is not None:
+        filters.append(Task.project_id == project_id)
+
+    if not include_archived_projects:
+        filters.append(Project.is_archived.is_(False))
+
+    if status is not None:
+        filters.append(Task.status == status)
+
+    if priority is not None:
+        filters.append(Task.priority == priority)
+
+    if assigned_to is not None:
+        filters.append(Task.assigned_to == assigned_to)
+
+    if unassigned_only:
+        filters.append(Task.assigned_to.is_(None))
+
+    # 6. Search task titles without treating SQL wildcard characters
+    # supplied by the user as search operators.
+    if search is not None:
+        normalized_search = search.strip()
+
+        if normalized_search:
+            escaped_search = (
+                normalized_search
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+            )
+
+            filters.append(
+                Task.title.ilike(
+                    f"%{escaped_search}%",
+                    escape="\\",
+                )
+            )
+
+    # 7. Apply due-date filters.
+    if due_after is not None:
+        filters.append(Task.due_date >= due_after)
+
+    if due_before is not None:
+        filters.append(Task.due_date <= due_before)
+
+    # 8. Overdue means a due date in the past and a task
+    # that has not been completed.
+    if overdue_only:
+        current_time = datetime.now(UTC)
+
+        filters.extend(
+            [
+                Task.due_date.is_not(None),
+                Task.due_date < current_time,
+                Task.status != "completed",
+            ]
+        )
+
+    # 9. Calculate the total before pagination.
+    total = (
+        db.scalar(
+            select(func.count(Task.id))
+            .join(Project, Task.project_id == Project.id)
+            .where(*filters)
+        )
+        or 0
+    )
+
+    # 10. Retrieve a deterministic, paginated result.
+    tasks = list(
+        db.scalars(
+            select(Task)
+            .join(Project, Task.project_id == Project.id)
+            .where(*filters)
+            .order_by(
+                Task.due_date.asc().nulls_last(),
+                Task.created_at.desc(),
+                Task.id,
+            )
+            .limit(limit)
+            .offset(offset)
+        ).all()
+    )
+
+    return tasks, total

@@ -1,7 +1,8 @@
+
 from collections.abc import Generator
 
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session, configure_mappers, sessionmaker
 
 from app.database.engine import create_database_engine
 
@@ -10,12 +11,20 @@ _engine: Engine | None = None
 
 
 def initialize_database() -> None:
-    """Initialize the database engine and session factory."""
+    """Initialize ORM models, the database engine, and session factory."""
 
     global SessionLocal, _engine
 
     if SessionLocal is not None:
         return
+
+    # Register every ORM model before SQLAlchemy configures relationships.
+    # This is especially important in Celery workers, which do not import
+    # the FastAPI application module.
+    import app.database.models  # noqa: F401
+
+    # Fail during initialization if any ORM relationship is unresolved.
+    configure_mappers()
 
     _engine = create_database_engine()
 

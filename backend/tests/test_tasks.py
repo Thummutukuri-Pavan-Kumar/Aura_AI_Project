@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from sqlalchemy.orm import Session
@@ -822,3 +823,494 @@ def test_non_member_cannot_access_tasks(test_client):
     )
 
     assert response.status_code == 404
+
+# ---------------------------------------------------------------------------
+# Workspace-wide task listing
+# ---------------------------------------------------------------------------
+
+
+def workspace_tasks_url(workspace_id: str) -> str:
+    """Build the workspace-wide task collection URL."""
+
+    return f"/api/v1/workspaces/{workspace_id}/tasks"
+
+
+def test_workspace_member_can_list_tasks_across_projects(test_client):
+    _, token = register_and_login(
+        test_client,
+        email="workspace-tasks-list@example.com",
+    )
+
+    workspace = create_workspace(test_client, token)
+
+    first_project = create_project(
+        test_client,
+        token,
+        workspace["id"],
+        name="First Workspace Project",
+    )
+
+    second_project = create_project(
+        test_client,
+        token,
+        workspace["id"],
+        name="Second Workspace Project",
+    )
+
+    create_task(
+        test_client,
+        token,
+        workspace["id"],
+        first_project["id"],
+        title="Backend API implementation",
+        status="in_progress",
+        priority="high",
+    )
+
+    create_task(
+        test_client,
+        token,
+        workspace["id"],
+        second_project["id"],
+        title="Frontend dashboard implementation",
+        status="todo",
+        priority="medium",
+    )
+
+    response = test_client.get(
+        workspace_tasks_url(workspace["id"]),
+        headers=auth_headers(token),
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["total"] == 2
+    assert len(data["items"]) == 2
+
+    project_ids = {
+        task["project_id"]
+        for task in data["items"]
+    }
+
+    assert project_ids == {
+        first_project["id"],
+        second_project["id"],
+    }
+
+
+def test_workspace_task_listing_supports_multiple_filters(test_client):
+    _, token = register_and_login(
+        test_client,
+        email="workspace-tasks-filters@example.com",
+    )
+
+    workspace = create_workspace(test_client, token)
+
+    project = create_project(
+        test_client,
+        token,
+        workspace["id"],
+    )
+
+    create_task(
+        test_client,
+        token,
+        workspace["id"],
+        project["id"],
+        title="Implement backend search",
+        status="in_progress",
+        priority="high",
+    )
+
+    create_task(
+        test_client,
+        token,
+        workspace["id"],
+        project["id"],
+        title="Implement frontend search",
+        status="todo",
+        priority="high",
+    )
+
+    create_task(
+        test_client,
+        token,
+        workspace["id"],
+        project["id"],
+        title="Write backend documentation",
+        status="in_progress",
+        priority="low",
+    )
+
+    response = test_client.get(
+        workspace_tasks_url(workspace["id"]),
+        params={
+            "search": "backend",
+            "status": "in_progress",
+            "priority": "high",
+        },
+        headers=auth_headers(token),
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["total"] == 1
+    assert data["items"][0]["title"] == "Implement backend search"
+
+
+def test_workspace_task_listing_supports_pagination(test_client):
+    _, token = register_and_login(
+        test_client,
+        email="workspace-tasks-pagination@example.com",
+    )
+
+    workspace = create_workspace(test_client, token)
+
+    project = create_project(
+        test_client,
+        token,
+        workspace["id"],
+    )
+
+    for number in range(5):
+        create_task(
+            test_client,
+            token,
+            workspace["id"],
+            project["id"],
+            title=f"Workspace pagination task {number}",
+        )
+
+    response = test_client.get(
+        workspace_tasks_url(workspace["id"]),
+        params={
+            "limit": 2,
+            "offset": 1,
+        },
+        headers=auth_headers(token),
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["total"] == 5
+    assert len(data["items"]) == 2
+
+
+def test_workspace_task_listing_supports_overdue_filter(test_client):
+    _, token = register_and_login(
+        test_client,
+        email="workspace-tasks-overdue@example.com",
+    )
+
+    workspace = create_workspace(test_client, token)
+
+    project = create_project(
+        test_client,
+        token,
+        workspace["id"],
+    )
+
+    now = datetime.now(UTC)
+
+    overdue_open_task = create_task(
+        test_client,
+        token,
+        workspace["id"],
+        project["id"],
+        title="Overdue unfinished task",
+        status="in_progress",
+        due_date=(now - timedelta(days=2)).isoformat(),
+    )
+
+    create_task(
+        test_client,
+        token,
+        workspace["id"],
+        project["id"],
+        title="Overdue completed task",
+        status="completed",
+        due_date=(now - timedelta(days=1)).isoformat(),
+    )
+
+    create_task(
+        test_client,
+        token,
+        workspace["id"],
+        project["id"],
+        title="Future task",
+        status="todo",
+        due_date=(now + timedelta(days=5)).isoformat(),
+    )
+
+    response = test_client.get(
+        workspace_tasks_url(workspace["id"]),
+        params={"overdue_only": True},
+        headers=auth_headers(token),
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["total"] == 1
+    assert data["items"][0]["id"] == overdue_open_task["id"]
+
+
+def test_workspace_task_listing_supports_due_date_range(test_client):
+    _, token = register_and_login(
+        test_client,
+        email="workspace-tasks-date-range@example.com",
+    )
+
+    workspace = create_workspace(test_client, token)
+
+    project = create_project(
+        test_client,
+        token,
+        workspace["id"],
+    )
+
+    now = datetime.now(UTC)
+
+    create_task(
+        test_client,
+        token,
+        workspace["id"],
+        project["id"],
+        title="Earlier task",
+        due_date=(now - timedelta(days=5)).isoformat(),
+    )
+
+    expected_task = create_task(
+        test_client,
+        token,
+        workspace["id"],
+        project["id"],
+        title="Task inside date range",
+        due_date=(now + timedelta(days=1)).isoformat(),
+    )
+
+    create_task(
+        test_client,
+        token,
+        workspace["id"],
+        project["id"],
+        title="Later task",
+        due_date=(now + timedelta(days=10)).isoformat(),
+    )
+
+    response = test_client.get(
+        workspace_tasks_url(workspace["id"]),
+        params={
+            "due_after": now.isoformat(),
+            "due_before": (
+                now + timedelta(days=3)
+            ).isoformat(),
+        },
+        headers=auth_headers(token),
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["total"] == 1
+    assert data["items"][0]["id"] == expected_task["id"]
+
+
+def test_workspace_task_listing_excludes_archived_projects_by_default(
+    test_client,
+):
+    _, token = register_and_login(
+        test_client,
+        email="workspace-tasks-archived@example.com",
+    )
+
+    workspace = create_workspace(test_client, token)
+
+    active_project = create_project(
+        test_client,
+        token,
+        workspace["id"],
+        name="Active Workspace Project",
+    )
+
+    archived_project = create_project(
+        test_client,
+        token,
+        workspace["id"],
+        name="Archived Workspace Project",
+    )
+
+    create_task(
+        test_client,
+        token,
+        workspace["id"],
+        active_project["id"],
+        title="Active project task",
+    )
+
+    archived_task = create_task(
+        test_client,
+        token,
+        workspace["id"],
+        archived_project["id"],
+        title="Archived project task",
+    )
+
+    archive_response = test_client.post(
+        (
+            f"/api/v1/workspaces/{workspace['id']}"
+            f"/projects/{archived_project['id']}/archive"
+        ),
+        headers=auth_headers(token),
+    )
+
+    assert archive_response.status_code == 200
+
+    default_response = test_client.get(
+        workspace_tasks_url(workspace["id"]),
+        headers=auth_headers(token),
+    )
+
+    assert default_response.status_code == 200
+    assert default_response.json()["total"] == 1
+
+    archived_response = test_client.get(
+        workspace_tasks_url(workspace["id"]),
+        params={"include_archived_projects": True},
+        headers=auth_headers(token),
+    )
+
+    assert archived_response.status_code == 200
+
+    archived_data = archived_response.json()
+
+    assert archived_data["total"] == 2
+
+    archived_task_ids = {
+        task["id"]
+        for task in archived_data["items"]
+    }
+
+    assert archived_task["id"] in archived_task_ids
+
+
+def test_non_member_cannot_list_workspace_tasks(test_client):
+    _, owner_token = register_and_login(
+        test_client,
+        email="workspace-tasks-isolation-owner@example.com",
+    )
+
+    _, outsider_token = register_and_login(
+        test_client,
+        email="workspace-tasks-isolation-outsider@example.com",
+    )
+
+    workspace = create_workspace(test_client, owner_token)
+
+    project = create_project(
+        test_client,
+        owner_token,
+        workspace["id"],
+    )
+
+    create_task(
+        test_client,
+        owner_token,
+        workspace["id"],
+        project["id"],
+    )
+
+    response = test_client.get(
+        workspace_tasks_url(workspace["id"]),
+        headers=auth_headers(outsider_token),
+    )
+
+    assert response.status_code == 404
+
+
+def test_workspace_task_listing_rejects_project_from_another_workspace(
+    test_client,
+):
+    _, token = register_and_login(
+        test_client,
+        email="workspace-tasks-project-isolation@example.com",
+    )
+
+    first_workspace = create_workspace(test_client, token)
+
+    second_workspace = create_workspace(test_client, token)
+
+    second_project = create_project(
+        test_client,
+        token,
+        second_workspace["id"],
+    )
+
+    response = test_client.get(
+        workspace_tasks_url(first_workspace["id"]),
+        params={"project_id": second_project["id"]},
+        headers=auth_headers(token),
+    )
+
+    assert response.status_code == 404
+
+
+def test_workspace_task_listing_rejects_conflicting_assignment_filters(
+    test_client,
+):
+    _, token = register_and_login(
+        test_client,
+        email="workspace-tasks-invalid-assignment@example.com",
+    )
+
+    workspace = create_workspace(test_client, token)
+
+    response = test_client.get(
+        workspace_tasks_url(workspace["id"]),
+        params={
+            "assigned_to": str(uuid4()),
+            "unassigned_only": True,
+        },
+        headers=auth_headers(token),
+    )
+
+    assert response.status_code == 422
+
+
+def test_workspace_task_listing_rejects_invalid_due_date_range(
+    test_client,
+):
+    _, token = register_and_login(
+        test_client,
+        email="workspace-tasks-invalid-date@example.com",
+    )
+
+    workspace = create_workspace(test_client, token)
+
+    now = datetime.now(UTC)
+
+    response = test_client.get(
+        workspace_tasks_url(workspace["id"]),
+        params={
+            "due_after": (
+                now + timedelta(days=5)
+            ).isoformat(),
+            "due_before": (
+                now + timedelta(days=1)
+            ).isoformat(),
+        },
+        headers=auth_headers(token),
+    )
+
+    assert response.status_code == 422
+    assert "due_after cannot be later than due_before" in (
+        response.json()["detail"]
+    )
