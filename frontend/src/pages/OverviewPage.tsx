@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 
+import ActivityFeed from '../features/activity/ActivityFeed'
 import { useWorkspaceDashboard } from '../features/dashboard/dashboard-hooks'
 import { useActiveWorkspace } from '../features/workspaces/workspace-context-state'
 
@@ -47,9 +48,9 @@ export default function OverviewPage() {
     {
       label: 'Knowledge documents',
       value: dashboardLoading
-        ? '…'
+        ? '\u2026'
         : dashboardError
-          ? '—'
+          ? '\u2014'
           : dashboard.documentCount.toLocaleString(),
       detail: 'Your workspace library',
       icon: Files,
@@ -59,9 +60,9 @@ export default function OverviewPage() {
     {
       label: 'AI conversations',
       value: dashboardLoading
-        ? '…'
+        ? '\u2026'
         : dashboardError
-          ? '—'
+          ? '\u2014'
           : dashboard.conversationCount.toLocaleString(),
       detail: 'Your conversation history',
       icon: MessageSquareText,
@@ -71,9 +72,9 @@ export default function OverviewPage() {
     {
       label: 'Active projects',
       value: dashboardLoading
-        ? '…'
+        ? '\u2026'
         : dashboardError
-          ? '—'
+          ? '\u2014'
           : dashboard.projectCount.toLocaleString(),
       detail: 'Projects in your workspace',
       icon: FolderKanban,
@@ -83,9 +84,9 @@ export default function OverviewPage() {
     {
       label: 'Open tasks',
       value: dashboardLoading
-        ? '…'
+        ? '\u2026'
         : dashboardError
-          ? '—'
+          ? '\u2014'
           : dashboard.openTaskCount.toLocaleString(),
       detail: 'Tasks to keep moving',
       icon: CheckSquare,
@@ -236,18 +237,7 @@ export default function OverviewPage() {
               />
             </div>
 
-            <div className="activity-empty">
-              <div className="activity-empty-icon">
-                <Activity size={20} />
-              </div>
-
-              <strong>Your activity will appear here</strong>
-
-              <p>
-                Documents, conversations and project updates will
-                be displayed as you start using AURA.
-              </p>
-            </div>
+            <ActivityFeed workspaceId={activeWorkspaceId} />
           </article>
         </div>
 

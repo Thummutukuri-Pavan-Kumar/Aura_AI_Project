@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.modules.activity.models import ActivityEvent
 from app.modules.documents.models import Document, DocumentChunk
 from app.modules.outbox.models import OutboxEvent
 from app.modules.users.models import User
@@ -185,6 +186,19 @@ def test_authenticated_member_can_upload_pdf(
         "document_id": str(stored_document.id),
         "workspace_id": workspace["id"],
     }
+
+    activity_events = db_session.scalars(
+        select(ActivityEvent).where(
+            ActivityEvent.workspace_id == workspace["id"],
+            ActivityEvent.event_type == "document.uploaded",
+            ActivityEvent.resource_id == stored_document.id,
+        )
+    ).all()
+
+    assert len(activity_events) == 1
+    assert str(activity_events[0].actor_id) == user["id"]
+    assert activity_events[0].resource_type == "document"
+    assert activity_events[0].event_metadata == {}
 
     stored_file = document_storage / stored_document.storage_key
 
@@ -404,6 +418,16 @@ def test_duplicate_document_upload_returns_conflict(
 
     assert len(outbox_events) == 1
     assert outbox_events[0].event_type == "document.process"
+
+    activity_events = db_session.scalars(
+        select(ActivityEvent).where(
+            ActivityEvent.workspace_id == workspace["id"],
+            ActivityEvent.event_type == "document.uploaded",
+            ActivityEvent.resource_id == documents[0].id,
+        )
+    ).all()
+
+    assert len(activity_events) == 1
 
 
 def test_same_document_can_be_uploaded_to_different_workspaces(
@@ -718,6 +742,19 @@ def test_document_owner_can_delete_any_workspace_document(
     assert not (document_storage / storage_key).exists()
     assert not list(document_storage.glob(".delete-*.tmp"))
 
+    activity_events = db_session.scalars(
+        select(ActivityEvent).where(
+            ActivityEvent.workspace_id == workspace["id"],
+            ActivityEvent.event_type == "document.deleted",
+            ActivityEvent.resource_id == document_id,
+        )
+    ).all()
+
+    assert len(activity_events) == 1
+    assert str(activity_events[0].actor_id) == owner["id"]
+    assert activity_events[0].resource_type == "document"
+    assert activity_events[0].event_metadata == {}
+
 
 def test_regular_member_can_delete_own_document(
     test_client: TestClient,
@@ -1031,6 +1068,27 @@ def test_database_failure_restores_quarantined_document(
     # No temporary quarantine file should remain after restoration.
     assert not list(document_storage.glob(".delete-*.tmp"))
 
+    # The original upload event remains, but the failed deletion event
+    # must have been rolled back with the database transaction.
+    uploaded_count = db_session.scalar(
+        select(func.count(ActivityEvent.id)).where(
+            ActivityEvent.workspace_id == workspace["id"],
+            ActivityEvent.event_type == "document.uploaded",
+            ActivityEvent.resource_id == document_id,
+        )
+    )
+    deleted_count = db_session.scalar(
+        select(func.count(ActivityEvent.id)).where(
+            ActivityEvent.workspace_id == workspace["id"],
+            ActivityEvent.event_type == "document.deleted",
+            ActivityEvent.resource_id == document_id,
+        )
+    )
+
+    assert uploaded_count == 1
+    assert deleted_count == 0
+
+
 def test_upload_database_failure_rolls_back_document_and_outbox(
     test_client: TestClient,
     document_storage: Path,
@@ -1073,6 +1131,14 @@ def test_upload_database_failure_rolls_back_document_and_outbox(
         select(func.count(OutboxEvent.id))
     )
     assert outbox_count == 0
+
+    activity_count = db_session.scalar(
+        select(func.count(ActivityEvent.id)).where(
+            ActivityEvent.workspace_id == workspace["id"],
+            ActivityEvent.event_type == "document.uploaded",
+        )
+    )
+    assert activity_count == 0
 
     # The uploaded PDF must be removed after the failed transaction.
     assert list(document_storage.iterdir()) == []

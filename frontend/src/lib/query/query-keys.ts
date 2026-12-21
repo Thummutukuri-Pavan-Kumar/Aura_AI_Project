@@ -49,4 +49,9 @@ export const queryKeys = {
     messages: (workspaceId: string, conversationId: string, params?: object) =>
       [...queryKeys.conversations.all, workspaceId, conversationId, 'messages', params] as const,
   },
+  activity: {
+    all: ['activity'] as const,
+    list: (workspaceId: string, params?: object) =>
+      [...queryKeys.activity.all, workspaceId, 'list', params] as const,
+  },
 } as const

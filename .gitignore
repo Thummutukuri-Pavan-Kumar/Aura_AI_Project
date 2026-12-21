@@ -38,3 +38,55 @@ Thumbs.db
 *.log
 # Private user-uploaded documents
 /backend/storage/
+
+# Node.js dependencies and build output
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/dist-ssr/
+
+# Python environments and caches
+backend/.venv/
+backend/venv/
+backend/__pycache__/
+**/__pycache__/
+**/.pytest_cache/
+**/.ruff_cache/
+**/.mypy_cache/
+
+# Local databases and database backups
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.sql.gz
+
+# Private uploaded documents and local storage
+backend/storage/
+backend/uploads/
+backend/media/
+
+# Environment-specific frontend files
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+
+# Test reports and coverage
+coverage/
+.coverage.*
+*.lcov/
+
+# Temporary files and editor backups
+*.bak
+*.tmp
+*.swp
+
+# Local audit and review artifacts
+frontend/api-audit-output.txt
+frontend/dashboard-review.txt
+frontend/encoding-diff-review.txt
+frontend/encoding-backups/
+frontend/src/index.css.before-utf8-fix
+
+# Local synthetic documents not approved for repository publication
+backend/test_data/aura_synthetic_knowledge.pdf

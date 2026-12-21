@@ -1,10 +1,11 @@
-import logging
+﻿import logging
 from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.modules.activity.service import record_activity_event
 from app.modules.projects.models import Project
 from app.modules.workspaces.models import Workspace, WorkspaceMember
 
@@ -49,11 +50,7 @@ def _validate_workspace_ownership(
     *,
     workspace_id: UUID,
 ) -> None:
-    """
-    Verify that exactly one owner membership matches Workspace.owner_id.
-
-    The workspace row must already be locked by the calling service.
-    """
+    """Verify that exactly one owner membership matches Workspace.owner_id."""
 
     workspace = db.get(Workspace, workspace_id)
 
@@ -165,7 +162,7 @@ def create_project(
     name: str,
     description: str | None,
 ) -> Project:
-    """Create a project after verifying workspace permissions."""
+    """Create a project and record its activity atomically."""
 
     try:
         _lock_workspace(db, workspace_id)
@@ -185,6 +182,16 @@ def create_project(
 
         db.add(project)
         db.flush()
+
+        record_activity_event(
+            db,
+            workspace_id=workspace_id,
+            actor_id=actor_id,
+            event_type="project.created",
+            resource_type="project",
+            resource_id=project.id,
+        )
+
         db.commit()
         db.refresh(project)
 
@@ -278,7 +285,7 @@ def update_project(
     actor_id: UUID,
     changes: dict[str, str | None],
 ) -> Project:
-    """Update project details as a workspace owner or admin."""
+    """Update project details and record actual changes atomically."""
 
     try:
         _lock_workspace(db, workspace_id)
@@ -299,19 +306,38 @@ def update_project(
         if project.is_archived:
             raise ProjectArchivedError("Archived projects cannot be updated.")
 
-        for field, value in changes.items():
-            setattr(project, field, value)
+        changed_fields = sorted(
+            field
+            for field, value in changes.items()
+            if getattr(project, field) != value
+        )
 
-        db.flush()
+        for field in changed_fields:
+            setattr(project, field, changes[field])
+
+        if changed_fields:
+            db.flush()
+
+            record_activity_event(
+                db,
+                workspace_id=workspace_id,
+                actor_id=actor_id,
+                event_type="project.updated",
+                resource_type="project",
+                resource_id=project.id,
+                metadata={"changed_fields": changed_fields},
+            )
+
         db.commit()
         db.refresh(project)
 
-        logger.info(
-            "Project updated: workspace_id=%s project_id=%s actor_id=%s",
-            workspace_id,
-            project_id,
-            actor_id,
-        )
+        if changed_fields:
+            logger.info(
+                "Project updated: workspace_id=%s project_id=%s actor_id=%s",
+                workspace_id,
+                project_id,
+                actor_id,
+            )
 
         return project
 
@@ -344,7 +370,7 @@ def archive_project(
     project_id: UUID,
     actor_id: UUID,
 ) -> Project:
-    """Archive a project as a workspace owner or admin."""
+    """Archive a project and record its first archival transition."""
 
     try:
         _lock_workspace(db, workspace_id)
@@ -362,7 +388,17 @@ def archive_project(
             lock=True,
         )
 
-        project.is_archived = True
+        if not project.is_archived:
+            project.is_archived = True
+
+            record_activity_event(
+                db,
+                workspace_id=workspace_id,
+                actor_id=actor_id,
+                event_type="project.archived",
+                resource_type="project",
+                resource_id=project.id,
+            )
 
         db.commit()
         db.refresh(project)

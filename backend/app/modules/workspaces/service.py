@@ -1,3 +1,4 @@
+
 import logging
 from uuid import UUID
 
@@ -5,6 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
+from app.modules.activity.service import record_activity_event
 from app.modules.users.models import User
 from app.modules.workspaces.models import Workspace, WorkspaceMember
 
@@ -117,7 +119,25 @@ def update_workspace(
             allowed_roles={"owner", "admin"},
         )
 
-        workspace.name = name
+        changed_fields: list[str] = []
+
+        if workspace.name != name:
+            workspace.name = name
+            changed_fields.append("name")
+
+        if changed_fields:
+            record_activity_event(
+                db,
+                workspace_id=workspace_id,
+                actor_id=actor_id,
+                event_type="workspace.updated",
+                resource_type="workspace",
+                resource_id=workspace_id,
+                metadata={
+                    "changed_fields": changed_fields,
+                },
+            )
+
         db.commit()
         db.refresh(workspace)
 
@@ -215,7 +235,11 @@ def _lock_workspace(
     Membership mutation services must acquire this lock first so concurrent
     mutations for the same workspace follow a consistent locking order.
     """
-    statement = select(Workspace).where(Workspace.id == workspace_id).with_for_update()
+    statement = (
+        select(Workspace)
+        .where(Workspace.id == workspace_id)
+        .with_for_update()
+    )
     return db.scalar(statement)
 
 
@@ -364,6 +388,16 @@ def add_workspace_member(
         membership.user = user
 
         db.add(membership)
+
+        record_activity_event(
+            db,
+            workspace_id=workspace_id,
+            actor_id=actor_id,
+            event_type="member.added",
+            resource_type="member",
+            resource_id=user.id,
+        )
+
         db.commit()
         db.refresh(membership)
 
@@ -478,7 +512,23 @@ def update_workspace_member_role(
                 "The workspace owner cannot be modified."
             )
 
-        target_membership.role = new_role
+        old_role = target_membership.role
+
+        if old_role != new_role:
+            target_membership.role = new_role
+
+            record_activity_event(
+                db,
+                workspace_id=workspace_id,
+                actor_id=actor_id,
+                event_type="member.role_changed",
+                resource_type="member",
+                resource_id=target_user_id,
+                metadata={
+                    "old_role": old_role,
+                    "new_role": new_role,
+                },
+            )
 
         db.commit()
         db.refresh(target_membership)
@@ -570,12 +620,24 @@ def remove_workspace_member(
 
         if actor_membership.role == "owner":
             pass
-        elif actor_membership.role == "admin" and target_membership.role == "member":
+        elif (
+            actor_membership.role == "admin"
+            and target_membership.role == "member"
+        ):
             pass
         else:
             raise WorkspaceMemberPermissionError(
                 "You do not have permission to remove this member."
             )
+
+        record_activity_event(
+            db,
+            workspace_id=workspace_id,
+            actor_id=actor_id,
+            event_type="member.removed",
+            resource_type="member",
+            resource_id=target_user_id,
+        )
 
         db.delete(target_membership)
         db.commit()

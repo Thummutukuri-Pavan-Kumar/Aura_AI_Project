@@ -4,6 +4,7 @@ from sqlalchemy import DateTime, Integer, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database.base import Base
+from app.modules.activity.models import ActivityEvent
 from app.modules.auth.models import OAuthIdentity
 from app.modules.conversations.models import Conversation, Message
 from app.modules.documents.models import Document, DocumentChunk
@@ -55,4 +56,5 @@ __all__ = [
     "DocumentChunk",
     "OutboxEvent",
     "OAuthIdentity",
+    "ActivityEvent",
 ]

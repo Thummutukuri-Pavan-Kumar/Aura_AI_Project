@@ -1,15 +1,12 @@
 
-import { useQueries } from '@tanstack/react-query'
-
-import { getTasks } from '../tasks/task-api'
 import { useProjects } from '../projects/project-hooks'
 import { useDocuments } from '../documents/document-hooks'
 import { useConversations } from '../conversations/conversation-hooks'
-import { queryKeys } from '../../lib/query/query-keys'
+import { useWorkspaceTasks } from '../tasks/task-hooks'
 
 export function useWorkspaceDashboard(workspaceId: string) {
   const projectsQuery = useProjects(workspaceId, {
-    limit: 100,
+    limit: 1,
     offset: 0,
     include_archived: false,
   })
@@ -25,74 +22,45 @@ export function useWorkspaceDashboard(workspaceId: string) {
     include_archived: false,
   })
 
-  const projects = projectsQuery.data?.items ?? []
-
-  // Fetch task totals and completed-task totals for each project.
-  // Using the API's total field avoids downloading every task.
-  const taskQueries = useQueries({
-    queries: projects.flatMap((project) => [
-      {
-        queryKey: queryKeys.tasks.list(
-          workspaceId,
-          project.id,
-          { limit: 1, offset: 0 },
-        ),
-        queryFn: () =>
-          getTasks(workspaceId, project.id, {
-            limit: 1,
-            offset: 0,
-          }),
-        enabled: Boolean(workspaceId),
-      },
-      {
-        queryKey: queryKeys.tasks.list(
-          workspaceId,
-          project.id,
-          { limit: 1, offset: 0, status: 'completed' },
-        ),
-        queryFn: () =>
-          getTasks(workspaceId, project.id, {
-            limit: 1,
-            offset: 0,
-            status: 'completed',
-          }),
-        enabled: Boolean(workspaceId),
-      },
-    ]),
+  const allTasksQuery = useWorkspaceTasks(workspaceId, {
+    limit: 1,
+    offset: 0,
   })
 
-  let totalTasks = 0
-  let completedTasks = 0
-
-  taskQueries.forEach((query, index) => {
-    const total = query.data?.total ?? 0
-
-    if (index % 2 === 0) {
-      totalTasks += total
-    } else {
-      completedTasks += total
-    }
+  const completedTasksQuery = useWorkspaceTasks(workspaceId, {
+    limit: 1,
+    offset: 0,
+    status: 'completed',
   })
+
+  const totalTaskCount = allTasksQuery.data?.total ?? 0
+  const completedTaskCount =
+    completedTasksQuery.data?.total ?? 0
 
   const isLoading =
     projectsQuery.isLoading ||
     documentsQuery.isLoading ||
     conversationsQuery.isLoading ||
-    taskQueries.some((query) => query.isLoading)
+    allTasksQuery.isLoading ||
+    completedTasksQuery.isLoading
 
   const isError =
     projectsQuery.isError ||
     documentsQuery.isError ||
     conversationsQuery.isError ||
-    taskQueries.some((query) => query.isError)
+    allTasksQuery.isError ||
+    completedTasksQuery.isError
 
   return {
     projectCount: projectsQuery.data?.total ?? 0,
     documentCount: documentsQuery.data?.total ?? 0,
     conversationCount: conversationsQuery.data?.total ?? 0,
-    openTaskCount: totalTasks - completedTasks,
-    completedTaskCount: completedTasks,
-    totalTaskCount: totalTasks,
+    openTaskCount: Math.max(
+      0,
+      totalTaskCount - completedTaskCount,
+    ),
+    completedTaskCount,
+    totalTaskCount,
     isLoading,
     isError,
   }

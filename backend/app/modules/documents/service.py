@@ -9,6 +9,7 @@ from fastapi import UploadFile
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
+from app.modules.activity.service import record_activity_event
 from app.modules.documents.models import Document
 from app.modules.documents.storage import (
     DocumentStorageError,
@@ -178,8 +179,17 @@ async def upload_document(
 
         db.add(document)
 
-        # Generate the document UUID before creating its outbox event.
+        # Generate the document UUID before recording related events.
         db.flush()
+
+        record_activity_event(
+            db,
+            workspace_id=workspace_id,
+            actor_id=uploaded_by,
+            event_type="document.uploaded",
+            resource_type="document",
+            resource_id=document.id,
+        )
 
         outbox_event = OutboxEvent(
             event_type="document.process",
@@ -355,6 +365,15 @@ async def delete_workspace_document(
             quarantine_stored_document,
             storage_key,
             storage_dir=storage_dir,
+        )
+
+        record_activity_event(
+            db,
+            workspace_id=workspace_id,
+            actor_id=requesting_user_id,
+            event_type="document.deleted",
+            resource_type="document",
+            resource_id=document.id,
         )
 
         db.delete(document)

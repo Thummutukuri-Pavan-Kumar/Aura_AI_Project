@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.security import hash_password
+from app.modules.activity.models import ActivityEvent
 from app.modules.auth.service import register_user
 from app.modules.users.models import User
 from app.modules.workspaces.models import Workspace, WorkspaceMember
@@ -14,8 +15,10 @@ from app.modules.workspaces.service import (
     WorkspaceMemberNotFoundError,
     WorkspaceMemberPermissionError,
     WorkspaceOwnerModificationError,
+    add_workspace_member,
     create_workspace,
     remove_workspace_member,
+    update_workspace,
     update_workspace_member_role,
 )
 
@@ -77,7 +80,24 @@ def get_membership(
             WorkspaceMember.user_id == user_id,
         )
     )
+def get_activity_events(
+    db_session: Session,
+    workspace_id: UUID,
+    event_type: str | None = None,
+) -> list[ActivityEvent]:
+    """Return activity events for a workspace, optionally filtered by type."""
+    statement = select(ActivityEvent).where(
+        ActivityEvent.workspace_id == workspace_id,
+    )
 
+    if event_type is not None:
+        statement = statement.where(
+            ActivityEvent.event_type == event_type,
+        )
+
+    return list(
+        db_session.scalars(statement.order_by(ActivityEvent.created_at))
+    )
 
 # ---------------------------------------------------------------------------
 # Role update tests
@@ -471,3 +491,214 @@ def test_remove_rejects_missing_workspace(db_session: Session) -> None:
             actor_id=owner.id,
             target_user_id=owner.id,
         )
+# ---------------------------------------------------------------------------
+# Workspace and member activity event tests
+# ---------------------------------------------------------------------------
+
+
+def test_workspace_update_records_activity_event(
+    db_session: Session,
+) -> None:
+    owner, workspace = create_test_workspace(
+        db_session,
+        "owner-activity-update@example.com",
+    )
+
+    updated = update_workspace(
+        db_session,
+        workspace_id=workspace.id,
+        actor_id=owner.id,
+        name="Updated Workspace Name",
+    )
+
+    events = get_activity_events(
+        db_session,
+        workspace.id,
+        "workspace.updated",
+    )
+
+    assert updated.name == "Updated Workspace Name"
+    assert len(events) == 1
+
+    event = events[0]
+    assert event.workspace_id == workspace.id
+    assert event.actor_id == owner.id
+    assert event.event_type == "workspace.updated"
+    assert event.resource_type == "workspace"
+    assert event.resource_id == workspace.id
+    assert event.event_metadata == {
+        "changed_fields": ["name"],
+    }
+
+
+def test_workspace_update_without_changes_records_no_event(
+    db_session: Session,
+) -> None:
+    owner, workspace = create_test_workspace(
+        db_session,
+        "owner-activity-noop@example.com",
+    )
+
+    update_workspace(
+        db_session,
+        workspace_id=workspace.id,
+        actor_id=owner.id,
+        name=workspace.name,
+    )
+
+    events = get_activity_events(
+        db_session,
+        workspace.id,
+        "workspace.updated",
+    )
+
+    assert events == []
+
+
+def test_adding_workspace_member_records_activity_event(
+    db_session: Session,
+) -> None:
+    owner, workspace = create_test_workspace(
+        db_session,
+        "owner-activity-add@example.com",
+    )
+    member = create_test_user(
+        db_session,
+        "member-activity-add@example.com",
+    )
+
+    membership = add_workspace_member(
+        db_session,
+        workspace_id=workspace.id,
+        actor_id=owner.id,
+        email=member.email,
+    )
+
+    events = get_activity_events(
+        db_session,
+        workspace.id,
+        "member.added",
+    )
+
+    assert membership.user_id == member.id
+    assert membership.workspace_id == workspace.id
+    assert len(events) == 1
+
+    event = events[0]
+    assert event.workspace_id == workspace.id
+    assert event.actor_id == owner.id
+    assert event.event_type == "member.added"
+    assert event.resource_type == "member"
+    assert event.resource_id == member.id
+    assert event.event_metadata == {}
+
+
+def test_member_role_change_records_activity_event(
+    db_session: Session,
+) -> None:
+    owner, workspace = create_test_workspace(
+        db_session,
+        "owner-activity-role@example.com",
+    )
+    member, _ = add_test_member(
+        db_session,
+        workspace.id,
+        "member-activity-role@example.com",
+    )
+
+    updated = update_workspace_member_role(
+        db_session,
+        workspace_id=workspace.id,
+        actor_id=owner.id,
+        target_user_id=member.id,
+        new_role="admin",
+    )
+
+    events = get_activity_events(
+        db_session,
+        workspace.id,
+        "member.role_changed",
+    )
+
+    assert updated.role == "admin"
+    assert len(events) == 1
+
+    event = events[0]
+    assert event.workspace_id == workspace.id
+    assert event.actor_id == owner.id
+    assert event.event_type == "member.role_changed"
+    assert event.resource_type == "member"
+    assert event.resource_id == member.id
+    assert event.event_metadata == {
+        "old_role": "member",
+        "new_role": "admin",
+    }
+
+
+def test_unchanged_member_role_records_no_activity_event(
+    db_session: Session,
+) -> None:
+    owner, workspace = create_test_workspace(
+        db_session,
+        "owner-activity-role-noop@example.com",
+    )
+    member, _ = add_test_member(
+        db_session,
+        workspace.id,
+        "member-activity-role-noop@example.com",
+    )
+
+    updated = update_workspace_member_role(
+        db_session,
+        workspace_id=workspace.id,
+        actor_id=owner.id,
+        target_user_id=member.id,
+        new_role="member",
+    )
+
+    events = get_activity_events(
+        db_session,
+        workspace.id,
+        "member.role_changed",
+    )
+
+    assert updated.role == "member"
+    assert events == []
+
+
+def test_removing_workspace_member_records_activity_event(
+    db_session: Session,
+) -> None:
+    owner, workspace = create_test_workspace(
+        db_session,
+        "owner-activity-remove@example.com",
+    )
+    member, _ = add_test_member(
+        db_session,
+        workspace.id,
+        "member-activity-remove@example.com",
+    )
+
+    remove_workspace_member(
+        db_session,
+        workspace_id=workspace.id,
+        actor_id=owner.id,
+        target_user_id=member.id,
+    )
+
+    events = get_activity_events(
+        db_session,
+        workspace.id,
+        "member.removed",
+    )
+
+    assert get_membership(db_session, workspace.id, member.id) is None
+    assert len(events) == 1
+
+    event = events[0]
+    assert event.workspace_id == workspace.id
+    assert event.actor_id == owner.id
+    assert event.event_type == "member.removed"
+    assert event.resource_type == "member"
+    assert event.resource_id == member.id
+    assert event.event_metadata == {}

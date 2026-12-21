@@ -19,6 +19,7 @@ from app.core.logging import configure_logging
 from app.database.session import dispose_database, initialize_database
 from app.embeddings.factory import create_embedding_provider
 from app.llm.factory import create_llm_provider
+from app.modules.activity.router import router as activity_router
 from app.modules.auth.router import router as auth_router
 from app.modules.conversations.router import router as conversations_router
 from app.modules.documents.router import router as documents_router
@@ -254,6 +255,11 @@ def create_app(*, initialize_db: bool = True) -> FastAPI:
 
     application.include_router(
         tasks_router,
+        prefix=settings.api_v1_prefix,
+    )
+
+    application.include_router(
+        activity_router,
         prefix=settings.api_v1_prefix,
     )
 

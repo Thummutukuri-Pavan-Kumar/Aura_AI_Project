@@ -1,8 +1,10 @@
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.modules.activity.models import ActivityEvent
 from app.modules.projects.models import Project
 from app.modules.users.models import User
 from app.modules.workspaces.models import Workspace, WorkspaceMember
@@ -748,3 +750,181 @@ def test_project_creation_rejects_inconsistent_workspace_ownership(
         response.json()["detail"]
         == "Workspace ownership configuration is inconsistent."
     )
+
+
+# ---------------------------------------------------------------------------
+# Project activity events
+# ---------------------------------------------------------------------------
+
+
+def test_project_creation_records_activity_event(test_client, db_session):
+    user, token = register_and_login(
+        test_client,
+        email="activity-project-create@example.com",
+    )
+    workspace = create_workspace(test_client, token)
+
+    project = create_project(
+        test_client,
+        token,
+        workspace["id"],
+    )
+
+    events = list(
+        db_session.scalars(
+            select(ActivityEvent).where(
+                ActivityEvent.workspace_id == workspace["id"],
+                ActivityEvent.event_type == "project.created",
+                ActivityEvent.resource_id == project["id"],
+            )
+        ).all()
+    )
+
+    assert len(events) == 1
+    assert str(events[0].actor_id) == user["id"]
+    assert events[0].resource_type == "project"
+    assert events[0].event_metadata == {}
+
+
+def test_project_update_records_changed_fields(test_client, db_session):
+    user, token = register_and_login(
+        test_client,
+        email="activity-project-update@example.com",
+    )
+    workspace = create_workspace(test_client, token)
+    project = create_project(test_client, token, workspace["id"])
+
+    response = test_client.patch(
+        f"/api/v1/workspaces/{workspace['id']}/projects/{project['id']}",
+        json={
+            "name": "Activity Updated Project",
+            "description": "Updated description",
+        },
+        headers=auth_headers(token),
+    )
+
+    assert response.status_code == 200
+
+    event = db_session.scalar(
+        select(ActivityEvent).where(
+            ActivityEvent.workspace_id == workspace["id"],
+            ActivityEvent.event_type == "project.updated",
+            ActivityEvent.resource_id == project["id"],
+        )
+    )
+
+    assert event is not None
+    assert str(event.actor_id) == user["id"]
+    assert event.event_metadata == {
+        "changed_fields": ["description", "name"],
+    }
+
+
+def test_project_no_op_update_does_not_record_activity(
+    test_client,
+    db_session,
+):
+    _, token = register_and_login(
+        test_client,
+        email="activity-project-noop@example.com",
+    )
+    workspace = create_workspace(test_client, token)
+    project = create_project(test_client, token, workspace["id"])
+
+    response = test_client.patch(
+        f"/api/v1/workspaces/{workspace['id']}/projects/{project['id']}",
+        json={"name": project["name"]},
+        headers=auth_headers(token),
+    )
+
+    assert response.status_code == 200
+
+    event = db_session.scalar(
+        select(ActivityEvent).where(
+            ActivityEvent.workspace_id == workspace["id"],
+            ActivityEvent.event_type == "project.updated",
+            ActivityEvent.resource_id == project["id"],
+        )
+    )
+
+    assert event is None
+
+
+def test_repeated_project_archival_records_one_event(
+    test_client,
+    db_session,
+):
+    user, token = register_and_login(
+        test_client,
+        email="activity-project-archive@example.com",
+    )
+    workspace = create_workspace(test_client, token)
+    project = create_project(test_client, token, workspace["id"])
+
+    url = (
+        f"/api/v1/workspaces/{workspace['id']}"
+        f"/projects/{project['id']}/archive"
+    )
+
+    first_response = test_client.post(
+        url,
+        headers=auth_headers(token),
+    )
+    second_response = test_client.post(
+        url,
+        headers=auth_headers(token),
+    )
+
+    assert first_response.status_code == 200
+    assert second_response.status_code == 200
+    assert second_response.json()["is_archived"] is True
+
+    events = list(
+        db_session.scalars(
+            select(ActivityEvent).where(
+                ActivityEvent.workspace_id == workspace["id"],
+                ActivityEvent.event_type == "project.archived",
+                ActivityEvent.resource_id == project["id"],
+            )
+        ).all()
+    )
+
+    assert len(events) == 1
+    assert str(events[0].actor_id) == user["id"]
+
+
+def test_failed_project_creation_does_not_record_activity(
+    test_client,
+    db_session,
+):
+    _, token = register_and_login(
+        test_client,
+        email="activity-project-failure@example.com",
+    )
+    workspace = create_workspace(test_client, token)
+
+    create_project(
+        test_client,
+        token,
+        workspace["id"],
+        "Existing Activity Project",
+    )
+
+    response = test_client.post(
+        f"/api/v1/workspaces/{workspace['id']}/projects",
+        json={"name": "Existing Activity Project"},
+        headers=auth_headers(token),
+    )
+
+    assert response.status_code == 409
+
+    events = list(
+        db_session.scalars(
+            select(ActivityEvent).where(
+                ActivityEvent.workspace_id == workspace["id"],
+                ActivityEvent.event_type == "project.created",
+            )
+        ).all()
+    )
+
+    assert len(events) == 1

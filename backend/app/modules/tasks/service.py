@@ -5,6 +5,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.modules.activity.service import record_activity_event
 from app.modules.projects.models import Project
 from app.modules.tasks.models import Task
 from app.modules.workspaces.models import Workspace, WorkspaceMember
@@ -216,6 +217,17 @@ def create_task(
 
         db.add(task)
         db.flush()
+
+        record_activity_event(
+            db,
+            workspace_id=workspace_id,
+            actor_id=actor_id,
+            event_type="task.created",
+            resource_type="task",
+            resource_id=task.id,
+            metadata={"project_id": str(project_id)},
+        )
+
         db.commit()
         db.refresh(task)
 
@@ -370,10 +382,28 @@ def update_task(
                 assigned_to=changes["assigned_to"],
             )
 
-        for field, value in changes.items():
-            setattr(task, field, value)
+        changed_fields = sorted(
+            field
+            for field, value in changes.items()
+            if getattr(task, field) != value
+        )
 
-        db.flush()
+        for field in changed_fields:
+            setattr(task, field, changes[field])
+
+        if changed_fields:
+            db.flush()
+
+            record_activity_event(
+                db,
+                workspace_id=workspace_id,
+                actor_id=actor_id,
+                event_type="task.updated",
+                resource_type="task",
+                resource_id=task.id,
+                metadata={"changed_fields": changed_fields},
+            )
+
         db.commit()
         db.refresh(task)
 
@@ -439,6 +469,16 @@ def delete_task(
             )
         elif task.created_by != actor_id:
             raise TaskPermissionError("You can only delete tasks that you created.")
+
+        record_activity_event(
+            db,
+            workspace_id=workspace_id,
+            actor_id=actor_id,
+            event_type="task.deleted",
+            resource_type="task",
+            resource_id=task.id,
+            metadata={"project_id": str(project_id)},
+        )
 
         db.delete(task)
         db.commit()

@@ -4027,4 +4027,133 @@ a {
     flex-direction: column;
   }
 }
+/* Workspace activity feed */
 
+
+.activity-feed {
+width: 100%;
+}
+
+.activity-feed-list {
+display: grid;
+gap: 0;
+margin: 0;
+padding: 0;
+list-style: none;
+}
+
+.activity-feed-item {
+display: flex;
+align-items: flex-start;
+gap: 12px;
+padding: 13px 0;
+border-bottom: 1px solid var(--border);
+}
+
+.activity-feed-item:first-child {
+padding-top: 4px;
+}
+
+.activity-feed-item:last-child {
+padding-bottom: 4px;
+border-bottom: 0;
+}
+
+.activity-feed-icon {
+width: 34px;
+height: 34px;
+flex: 0 0 34px;
+display: grid;
+place-items: center;
+color: #b49aff;
+background: rgba(134, 103, 245, 0.11);
+border: 1px solid rgba(134, 103, 245, 0.15);
+border-radius: 11px;
+}
+
+.activity-feed-copy {
+min-width: 0;
+flex: 1;
+}
+
+.activity-feed-description {
+display: flex;
+flex-wrap: wrap;
+align-items: baseline;
+gap: 4px 7px;
+margin: 0;
+color: #dfe5f1;
+font-size: 12px;
+line-height: 1.5;
+}
+
+.activity-feed-description strong {
+font-weight: 600;
+}
+
+.activity-feed-resource {
+overflow-wrap: anywhere;
+color: var(--muted);
+font-size: 11px;
+}
+
+.activity-feed-meta {
+display: flex;
+flex-wrap: wrap;
+align-items: center;
+gap: 7px;
+margin-top: 5px;
+color: var(--muted);
+font-size: 10px;
+}
+
+.activity-feed-meta time {
+cursor: default;
+}
+
+.activity-feed-state {
+min-height: 165px;
+display: flex;
+align-items: center;
+justify-content: center;
+gap: 10px;
+color: var(--muted);
+font-size: 12px;
+}
+
+.activity-feed-loading-icon {
+display: inline-flex;
+color: #a78bfa;
+animation: activity-pulse 1.4s ease-in-out infinite;
+}
+
+.activity-retry-button {
+display: inline-flex;
+align-items: center;
+justify-content: center;
+gap: 7px;
+margin-top: 12px;
+padding: 7px 11px;
+color: #c4b5fd;
+background: rgba(134, 103, 245, 0.1);
+border: 1px solid rgba(134, 103, 245, 0.22);
+border-radius: 8px;
+font: inherit;
+font-size: 11px;
+cursor: pointer;
+}
+
+.activity-retry-button:hover:not(:disabled) {
+background: rgba(134, 103, 245, 0.17);
+}
+
+.activity-retry-button:disabled {
+opacity: 0.6;
+cursor: wait;
+}
+
+@keyframes activity-pulse {
+50% {
+opacity: 0.4;
+}
+}

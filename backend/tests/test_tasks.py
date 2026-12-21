@@ -1,8 +1,10 @@
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.modules.activity.models import ActivityEvent
 from app.modules.users.models import User
 from app.modules.workspaces.models import WorkspaceMember
 
@@ -1314,3 +1316,196 @@ def test_workspace_task_listing_rejects_invalid_due_date_range(
     assert "due_after cannot be later than due_before" in (
         response.json()["detail"]
     )
+
+
+# ---------------------------------------------------------------------------
+# Task activity events
+# ---------------------------------------------------------------------------
+
+
+def test_task_creation_records_activity_event(test_client, db_session):
+    user, token = register_and_login(
+        test_client,
+        email="activity-task-create@example.com",
+    )
+    workspace = create_workspace(test_client, token)
+    project = create_project(test_client, token, workspace["id"])
+
+    task = create_task(
+        test_client,
+        token,
+        workspace["id"],
+        project["id"],
+    )
+
+    events = list(
+        db_session.scalars(
+            select(ActivityEvent).where(
+                ActivityEvent.workspace_id == workspace["id"],
+                ActivityEvent.event_type == "task.created",
+                ActivityEvent.resource_id == task["id"],
+            )
+        ).all()
+    )
+
+    assert len(events) == 1
+    assert str(events[0].actor_id) == user["id"]
+    assert events[0].resource_type == "task"
+    assert events[0].event_metadata == {
+        "project_id": project["id"],
+    }
+
+
+def test_task_update_records_changed_fields(test_client, db_session):
+    user, token = register_and_login(
+        test_client,
+        email="activity-task-update@example.com",
+    )
+    workspace = create_workspace(test_client, token)
+    project = create_project(test_client, token, workspace["id"])
+    task = create_task(
+        test_client,
+        token,
+        workspace["id"],
+        project["id"],
+    )
+
+    response = test_client.patch(
+        f"{task_url(workspace['id'], project['id'])}/{task['id']}",
+        json={
+            "title": "Activity Updated Task",
+            "priority": "high",
+        },
+        headers=auth_headers(token),
+    )
+
+    assert response.status_code == 200
+
+    event = db_session.scalar(
+        select(ActivityEvent).where(
+            ActivityEvent.workspace_id == workspace["id"],
+            ActivityEvent.event_type == "task.updated",
+            ActivityEvent.resource_id == task["id"],
+        )
+    )
+
+    assert event is not None
+    assert str(event.actor_id) == user["id"]
+    assert event.resource_type == "task"
+    assert event.event_metadata == {
+        "changed_fields": ["priority", "title"],
+    }
+
+
+def test_task_no_op_update_does_not_record_activity(
+    test_client,
+    db_session,
+):
+    _, token = register_and_login(
+        test_client,
+        email="activity-task-noop@example.com",
+    )
+    workspace = create_workspace(test_client, token)
+    project = create_project(test_client, token, workspace["id"])
+    task = create_task(
+        test_client,
+        token,
+        workspace["id"],
+        project["id"],
+    )
+
+    response = test_client.patch(
+        f"{task_url(workspace['id'], project['id'])}/{task['id']}",
+        json={"title": task["title"]},
+        headers=auth_headers(token),
+    )
+
+    assert response.status_code == 200
+
+    event = db_session.scalar(
+        select(ActivityEvent).where(
+            ActivityEvent.workspace_id == workspace["id"],
+            ActivityEvent.event_type == "task.updated",
+            ActivityEvent.resource_id == task["id"],
+        )
+    )
+
+    assert event is None
+
+
+def test_task_deletion_records_activity_event(test_client, db_session):
+    user, token = register_and_login(
+        test_client,
+        email="activity-task-delete@example.com",
+    )
+    workspace = create_workspace(test_client, token)
+    project = create_project(test_client, token, workspace["id"])
+    task = create_task(
+        test_client,
+        token,
+        workspace["id"],
+        project["id"],
+    )
+
+    response = test_client.delete(
+        f"{task_url(workspace['id'], project['id'])}/{task['id']}",
+        headers=auth_headers(token),
+    )
+
+    assert response.status_code == 204
+
+    events = list(
+        db_session.scalars(
+            select(ActivityEvent).where(
+                ActivityEvent.workspace_id == workspace["id"],
+                ActivityEvent.event_type == "task.deleted",
+                ActivityEvent.resource_id == task["id"],
+            )
+        ).all()
+    )
+
+    assert len(events) == 1
+    assert str(events[0].actor_id) == user["id"]
+    assert events[0].resource_type == "task"
+    assert events[0].event_metadata == {
+        "project_id": project["id"],
+    }
+
+
+def test_failed_task_creation_does_not_record_activity(
+    test_client,
+    db_session,
+):
+    _, token = register_and_login(
+        test_client,
+        email="activity-task-failure-owner@example.com",
+    )
+    outsider, _ = register_and_login(
+        test_client,
+        email="activity-task-failure-outsider@example.com",
+    )
+
+    workspace = create_workspace(test_client, token)
+    project = create_project(test_client, token, workspace["id"])
+
+    response = test_client.post(
+        task_url(workspace["id"], project["id"]),
+        json={
+            "title": "Invalid assignment task",
+            "assigned_to": outsider["id"],
+        },
+        headers=auth_headers(token),
+    )
+
+    assert response.status_code == 422
+
+    events = list(
+        db_session.scalars(
+            select(ActivityEvent).where(
+                ActivityEvent.workspace_id == workspace["id"],
+                ActivityEvent.event_type == "task.created",
+            )
+        ).all()
+    )
+
+    assert events == []
